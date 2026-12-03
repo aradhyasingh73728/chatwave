@@ -1,0 +1,15 @@
+{
+  "appId": "com.chatwave.app",
+  "appName": "ChatWave",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  },
+  "plugins": {
+    "SplashScreen": {
+      "launchShowDuration": 1500,
+      "backgroundColor": "#059669",
+      "showSpinner": false
+    }
+  }
+}

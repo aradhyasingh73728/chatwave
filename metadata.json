@@ -1,0 +1,6 @@
+{
+  "name": "ChatWave",
+  "description": "Real-time end-to-end encrypted messaging, group chat, status stories, and WebRTC audio/video calling platform for Web and Android.",
+  "requestFramePermissions": ["camera", "microphone", "notifications"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

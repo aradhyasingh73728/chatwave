@@ -1,0 +1,533 @@
+import type { Server as SocketIOServer } from 'socket.io';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import type { ChatMessage, MessageReceipt, ReceiptStatus } from '../../shared/types.js';
+import { getSupabaseAdmin } from '../config/supabase.js';
+import { HttpError } from '../middleware/errorHandler.js';
+import { sendPushNotification } from './pushService.js';
+
+export type AdminSupabaseClient = SupabaseClient;
+
+function resolveSupabase(client?: AdminSupabaseClient | null): AdminSupabaseClient {
+  const supabase = client ?? getSupabaseAdmin();
+  if (!supabase) throw new HttpError(503, 'Database unavailable', 'SUPABASE_UNCONFIGURED');
+  return supabase;
+}
+
+export async function assertConversationMember(
+  conversationId: string,
+  userId: string,
+  client?: AdminSupabaseClient | null
+) {
+  const supabase = resolveSupabase(client);
+
+  const { data, error } = await supabase
+    .from('conversation_members')
+    .select('conversation_id, user_id, role, muted_until, archived, pinned')
+    .eq('conversation_id', conversationId)
+    .eq('user_id', userId)
+    .maybeSingle();
+
+  if (error) throw new HttpError(500, error.message);
+  if (!data) throw new HttpError(403, 'You are not a member of this conversation.');
+  return data;
+}
+
+export async function assertNotBlockedPair(
+  userA: string,
+  userB: string,
+  client?: AdminSupabaseClient | null
+) {
+  const supabase = resolveSupabase(client);
+
+  const { data } = await supabase
+    .from('blocked_users')
+    .select('blocker_id, blocked_id')
+    .or(`and(blocker_id.eq.${userA},blocked_id.eq.${userB}),and(blocker_id.eq.${userB},blocked_id.eq.${userA})`)
+    .limit(1);
+
+  if (data && data.length > 0) {
+    throw new HttpError(403, 'Messaging is unavailable because one user has blocked the other.');
+  }
+}
+
+export async function getConversationMemberIds(
+  conversationId: string,
+  client?: AdminSupabaseClient | null
+): Promise<string[]> {
+  const supabase = client ?? getSupabaseAdmin();
+  if (!supabase) return [];
+
+  const { data } = await supabase
+    .from('conversation_members')
+    .select('user_id')
+    .eq('conversation_id', conversationId);
+
+  return (data || []).map((row) => row.user_id as string);
+}
+
+export function buildDirectPairKey(userA: string, userB: string): string {
+  return userA < userB ? `${userA}:${userB}` : `${userB}:${userA}`;
+}
+
+export interface PersistMessagePayload {
+  client_msg_id: string;
+  type: ChatMessage['type'];
+  body?: string | null;
+  ciphertext?: string | null;
+  iv?: string | null;
+  sender_key_id?: string | null;
+  encrypted_keys?: Record<string, { wrappedKey: string; ephemeralPubKey: string; iv: string }>;
+  encryption_status?: 'e2ee_verified' | 'transport_only';
+  reply_to_id?: string | null;
+  forwarded_from_id?: string | null;
+  attachment_ids?: string[];
+}
+
+export async function persistIncomingMessage(params: {
+  conversationId: string;
+  senderId: string;
+  payload: PersistMessagePayload;
+  supabase?: AdminSupabaseClient | null;
+  io?: SocketIOServer | null;
+  excludeSocketId?: string;
+}): Promise<{
+  message: ChatMessage;
+  deduplicated: boolean;
+  recipients: string[];
+}> {
+  const supabase = resolveSupabase(params.supabase);
+  const { conversationId, senderId, payload } = params;
+
+  // Batch 1: Verify membership, conversation type, members, and sender profile in parallel
+  const [membershipRes, convRes, membersRes, senderProfileRes] = await Promise.all([
+    supabase
+      .from('conversation_members')
+      .select('conversation_id, user_id, role')
+      .eq('conversation_id', conversationId)
+      .eq('user_id', senderId)
+      .maybeSingle(),
+    supabase
+      .from('conversations')
+      .select('id, type')
+      .eq('id', conversationId)
+      .maybeSingle(),
+    supabase
+      .from('conversation_members')
+      .select('user_id')
+      .eq('conversation_id', conversationId),
+    supabase
+      .from('profiles')
+      .select('id, display_name, username, avatar_url')
+      .eq('id', senderId)
+      .maybeSingle(),
+  ]);
+
+  if (membershipRes.error) throw new HttpError(500, membershipRes.error.message);
+  if (!membershipRes.data) {
+    throw new HttpError(403, 'You are not a member of this conversation.');
+  }
+
+  const conv = convRes.data as { id: string; type: 'direct' | 'group' } | null;
+  if (conv?.type === 'group') {
+    const { data: grp } = await supabase
+      .from('groups')
+      .select('only_admins_message')
+      .eq('conversation_id', conversationId)
+      .maybeSingle();
+
+    if (grp?.only_admins_message && !['owner', 'admin'].includes(membershipRes.data.role as string)) {
+      throw new HttpError(403, 'Only group admins can send messages in this group.');
+    }
+  }
+
+  const memberIds = (membersRes.data || []).map((m) => m.user_id as string);
+  const recipients = memberIds.filter((id) => id !== senderId);
+
+  // Batch 2: Insert directly; rely on UNIQUE (conversation_id, sender_id, client_msg_id) for idempotency
+  const { data: inserted, error: insertError } = await supabase
+    .from('messages')
+    .insert({
+      conversation_id: conversationId,
+      sender_id: senderId,
+      client_msg_id: payload.client_msg_id,
+      type: payload.type,
+      body: payload.body ?? null,
+      ciphertext: payload.ciphertext ?? null,
+      iv: payload.iv ?? null,
+      sender_key_id: payload.sender_key_id ?? null,
+      encrypted_keys: payload.encrypted_keys ?? {},
+      encryption_status: payload.encryption_status ?? 'transport_only',
+      reply_to_id: payload.reply_to_id ?? null,
+      forwarded_from_id: payload.forwarded_from_id ?? null,
+    })
+    .select('*')
+    .single();
+
+  if (insertError) {
+    if (insertError.code === '23505') {
+      const { data: duplicate } = await supabase
+        .from('messages')
+        .select(
+          '*, sender:profiles!messages_sender_id_fkey(id, display_name, username, avatar_url), attachments(*), reactions:message_reactions(*), receipts:message_receipts(*)'
+        )
+        .eq('conversation_id', conversationId)
+        .eq('sender_id', senderId)
+        .eq('client_msg_id', payload.client_msg_id)
+        .maybeSingle();
+
+      if (duplicate) {
+        return {
+          message: duplicate as unknown as ChatMessage,
+          deduplicated: true,
+          recipients,
+        };
+      }
+    }
+    throw new HttpError(400, insertError.message);
+  }
+
+  const initialReceipts: MessageReceipt[] = recipients.map((uid) => ({
+    message_id: inserted.id as string,
+    user_id: uid,
+    status: 'sent',
+    delivered_at: null,
+    read_at: null,
+  }));
+
+  const attachmentIds = payload.attachment_ids || [];
+
+  // Batch 3: Parallel side effects (attachments link, conversation last_message, receipts, atomic unread increment)
+  const sideEffects: Array<PromiseLike<unknown>> = [
+    supabase
+      .from('conversations')
+      .update({
+        last_message_id: inserted.id,
+        last_message_at: inserted.created_at,
+      })
+      .eq('id', conversationId),
+  ];
+
+  if (attachmentIds.length > 0) {
+    sideEffects.push(
+      supabase
+        .from('attachments')
+        .update({ message_id: inserted.id })
+        .in('id', attachmentIds)
+        .eq('uploader_id', senderId)
+    );
+  }
+
+  if (recipients.length > 0) {
+    sideEffects.push(
+      supabase.from('message_receipts').upsert(
+        recipients.map((uid) => ({
+          message_id: inserted.id,
+          user_id: uid,
+          status: 'sent',
+        })),
+        { onConflict: 'message_id,user_id', ignoreDuplicates: true }
+      )
+    );
+
+    const unreadPromise = (async () => {
+      try {
+        const { error: rpcError } = await supabase.rpc('increment_unread_for_recipients', {
+          p_conversation_id: conversationId,
+          p_sender_id: senderId,
+        });
+        if (!rpcError) return;
+      } catch {
+        // Fallback when Migration 004 RPC is not yet applied
+      }
+      const { data: rows } = await supabase
+        .from('conversation_members')
+        .select('user_id, unread_count')
+        .eq('conversation_id', conversationId)
+        .neq('user_id', senderId);
+
+      await Promise.all(
+        (rows || []).map((row) =>
+          supabase
+            .from('conversation_members')
+            .update({ unread_count: ((row.unread_count as number) || 0) + 1 })
+            .eq('conversation_id', conversationId)
+            .eq('user_id', row.user_id)
+        )
+      );
+    })();
+    sideEffects.push(unreadPromise);
+  }
+
+  await Promise.all(sideEffects);
+
+  let attachments: ChatMessage['attachments'] = [];
+  if (attachmentIds.length > 0) {
+    const { data: attRows } = await supabase
+      .from('attachments')
+      .select('*')
+      .eq('message_id', inserted.id);
+    attachments = (attRows || []) as ChatMessage['attachments'];
+  }
+
+  const fullMessage: ChatMessage = {
+    ...(inserted as unknown as ChatMessage),
+    sender: (senderProfileRes.data as ChatMessage['sender']) || undefined,
+    attachments,
+    reactions: [],
+    receipts: initialReceipts,
+  };
+
+  // Real-time Socket.IO delivery to recipients + sender's other devices
+  if (params.io) {
+    if (params.excludeSocketId) {
+      params.io.to(`conv:${conversationId}`).except(params.excludeSocketId).emit('message:new', fullMessage);
+    } else {
+      params.io.to(`conv:${conversationId}`).emit('message:new', fullMessage);
+    }
+  }
+
+  // Non-blocking push notification for offline/backgrounded recipients
+  if (recipients.length > 0) {
+    const senderName =
+      (senderProfileRes.data?.display_name as string | undefined) || 'ChatWave';
+    sendPushNotification({
+      recipientUserIds: recipients,
+      category: conv?.type === 'group' ? 'group' : 'message',
+      title: senderName,
+      body:
+        payload.encryption_status === 'e2ee_verified'
+          ? 'New encrypted message'
+          : payload.body || 'Sent an attachment',
+      data: { conversationId, messageId: inserted.id },
+    }).catch(() => undefined);
+  }
+
+  return {
+    message: fullMessage,
+    deduplicated: false,
+    recipients,
+  };
+}
+
+function emitReceiptEvent(
+  io: SocketIOServer | null | undefined,
+  eventPayload: {
+    conversationId: string;
+    messageId: string;
+    userId: string;
+    status: ReceiptStatus;
+    timestamp: string;
+  },
+  senderId?: string | null
+) {
+  if (!io) return;
+  io.to(`conv:${eventPayload.conversationId}`).emit('message:status', eventPayload);
+  // Emit legacy event name for backward compatibility
+  io.to(`conv:${eventPayload.conversationId}`).emit('message:receipt', eventPayload);
+  if (senderId && senderId !== eventPayload.userId) {
+    io.to(`user:${senderId}`).emit('message:status', eventPayload);
+  }
+}
+
+export async function acknowledgeMessageDelivery(params: {
+  conversationId: string;
+  messageIds: string[];
+  userId: string;
+  supabase?: AdminSupabaseClient | null;
+  io?: SocketIOServer | null;
+}): Promise<{ updatedIds: string[] }> {
+  const uniqueIds = Array.from(new Set(params.messageIds.filter(Boolean)));
+  if (uniqueIds.length === 0) return { updatedIds: [] };
+
+  const supabase = resolveSupabase(params.supabase);
+  await assertConversationMember(params.conversationId, params.userId, supabase);
+
+  // Only acknowledge messages in this conversation that were NOT sent by this user
+  const { data: targetMessages, error: msgError } = await supabase
+    .from('messages')
+    .select('id, sender_id')
+    .eq('conversation_id', params.conversationId)
+    .in('id', uniqueIds)
+    .neq('sender_id', params.userId);
+
+  if (msgError) throw new HttpError(500, msgError.message);
+  if (!targetMessages || targetMessages.length === 0) return { updatedIds: [] };
+
+  const validIds = targetMessages.map((m) => m.id as string);
+  const senderByMsgId = new Map(targetMessages.map((m) => [m.id as string, m.sender_id as string]));
+  const nowIso = new Date().toISOString();
+
+  // Strictly monotonic: only transition 'sent' -> 'delivered' (never downgrade 'read')
+  const { data: updatedRows, error: updateError } = await supabase
+    .from('message_receipts')
+    .update({ status: 'delivered', delivered_at: nowIso })
+    .in('message_id', validIds)
+    .eq('user_id', params.userId)
+    .eq('status', 'sent')
+    .select('message_id, status');
+
+  if (updateError) throw new HttpError(500, updateError.message);
+
+  const updatedIds = (updatedRows || []).map((r) => r.message_id as string);
+  for (const messageId of updatedIds) {
+    emitReceiptEvent(
+      params.io,
+      {
+        conversationId: params.conversationId,
+        messageId,
+        userId: params.userId,
+        status: 'delivered',
+        timestamp: nowIso,
+      },
+      senderByMsgId.get(messageId)
+    );
+  }
+
+  return { updatedIds };
+}
+
+export async function markConversationMessagesRead(params: {
+  conversationId: string;
+  userId: string;
+  messageIds?: string[];
+  supabase?: AdminSupabaseClient | null;
+  io?: SocketIOServer | null;
+}): Promise<{ statusApplied: 'delivered' | 'read'; updatedIds: string[] }> {
+  const supabase = resolveSupabase(params.supabase);
+  await assertConversationMember(params.conversationId, params.userId, supabase);
+
+  const nowIso = new Date().toISOString();
+
+  // Parallel: reset unread count, check conversation type, and check recipient's read_receipts preference
+  const [, convRes, settingsRes] = await Promise.all([
+    supabase
+      .from('conversation_members')
+      .update({ unread_count: 0, last_read_at: nowIso })
+      .eq('conversation_id', params.conversationId)
+      .eq('user_id', params.userId),
+    supabase
+      .from('conversations')
+      .select('id, type')
+      .eq('id', params.conversationId)
+      .maybeSingle(),
+    supabase
+      .from('user_settings')
+      .select('read_receipts')
+      .eq('user_id', params.userId)
+      .maybeSingle(),
+  ]);
+
+  const convType = (convRes.data?.type as 'direct' | 'group' | undefined) || 'direct';
+  const readReceiptsEnabled = settingsRes.data?.read_receipts !== false;
+  // WhatsApp rule: if read_receipts is disabled in a 1:1 direct chat, keep receipts at 'delivered' (never blue ticks)
+  const targetStatus: 'delivered' | 'read' =
+    convType === 'direct' && !readReceiptsEnabled ? 'delivered' : 'read';
+
+  let msgsQuery = supabase
+    .from('messages')
+    .select('id, sender_id')
+    .eq('conversation_id', params.conversationId)
+    .neq('sender_id', params.userId);
+
+  if (params.messageIds && params.messageIds.length > 0) {
+    msgsQuery = msgsQuery.in('id', Array.from(new Set(params.messageIds)));
+  }
+
+  const { data: targetMessages, error: msgError } = await msgsQuery;
+  if (msgError) throw new HttpError(500, msgError.message);
+  if (!targetMessages || targetMessages.length === 0) {
+    return { statusApplied: targetStatus, updatedIds: [] };
+  }
+
+  const validIds = targetMessages.map((m) => m.id as string);
+  const senderByMsgId = new Map(targetMessages.map((m) => [m.id as string, m.sender_id as string]));
+
+  let updatedRows: Array<{ message_id: string }> | null = null;
+  if (targetStatus === 'delivered') {
+    const { data, error } = await supabase
+      .from('message_receipts')
+      .update({ status: 'delivered', delivered_at: nowIso })
+      .in('message_id', validIds)
+      .eq('user_id', params.userId)
+      .eq('status', 'sent')
+      .select('message_id');
+    if (error) throw new HttpError(500, error.message);
+    updatedRows = data as Array<{ message_id: string }> | null;
+  } else {
+    const { data, error } = await supabase
+      .from('message_receipts')
+      .update({ status: 'read', delivered_at: nowIso, read_at: nowIso })
+      .in('message_id', validIds)
+      .eq('user_id', params.userId)
+      .neq('status', 'read')
+      .select('message_id');
+    if (error) throw new HttpError(500, error.message);
+    updatedRows = data as Array<{ message_id: string }> | null;
+  }
+
+  const updatedIds = (updatedRows || []).map((r) => r.message_id);
+  for (const messageId of updatedIds) {
+    emitReceiptEvent(
+      params.io,
+      {
+        conversationId: params.conversationId,
+        messageId,
+        userId: params.userId,
+        status: targetStatus,
+        timestamp: nowIso,
+      },
+      senderByMsgId.get(messageId)
+    );
+  }
+
+  if (targetStatus === 'read' && updatedIds.length > 0 && params.io) {
+    params.io.to(`conv:${params.conversationId}`).emit('conversation:read', {
+      conversationId: params.conversationId,
+      userId: params.userId,
+      messageIds: updatedIds,
+      timestamp: nowIso,
+    });
+  }
+
+  return { statusApplied: targetStatus, updatedIds };
+}
+
+export async function syncMissedMessages(params: {
+  userId: string;
+  since?: string;
+  supabase?: AdminSupabaseClient | null;
+}): Promise<ChatMessage[]> {
+  const supabase = params.supabase ?? getSupabaseAdmin();
+  if (!supabase) return [];
+
+  const [membershipsRes, hiddenRes] = await Promise.all([
+    supabase.from('conversation_members').select('conversation_id').eq('user_id', params.userId),
+    supabase.from('deleted_messages_for_user').select('message_id').eq('user_id', params.userId),
+  ]);
+
+  const convIds = (membershipsRes.data || []).map((m) => m.conversation_id as string);
+  if (convIds.length === 0) return [];
+
+  const hiddenSet = new Set((hiddenRes.data || []).map((r) => r.message_id as string));
+
+  let query = supabase
+    .from('messages')
+    .select(`
+      *,
+      sender:profiles!messages_sender_id_fkey(id, display_name, username, avatar_url),
+      attachments(*),
+      reactions:message_reactions(*),
+      receipts:message_receipts(*)
+    `)
+    .in('conversation_id', convIds)
+    .order('created_at', { ascending: true })
+    .limit(150);
+
+  if (params.since) {
+    query = query.gt('created_at', params.since);
+  }
+
+  const { data: missed } = await query;
+  return ((missed || []) as unknown as ChatMessage[]).filter((m) => !hiddenSet.has(m.id));
+}
+
