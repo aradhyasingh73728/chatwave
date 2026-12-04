@@ -84,45 +84,71 @@ export async function initCapacitorLifecycle(callbacks: {
     // Ignore when unsupported
   }
 
-  const keyShowListener = await Keyboard.addListener('keyboardDidShow', () => {
-    document.body.classList.add('keyboard-open');
-  });
-  const keyHideListener = await Keyboard.addListener('keyboardDidHide', () => {
-    document.body.classList.remove('keyboard-open');
-  });
+  const cleanups: Array<() => void> = [];
 
-  const backListener = await CapApp.addListener('backButton', ({ canGoBack }) => {
-    const handled = callbacks.onBackButton();
-    if (!handled) {
-      if (canGoBack) {
-        window.history.back();
-      } else {
-        CapApp.exitApp();
+  try {
+    const keyShowListener = await Keyboard.addListener('keyboardDidShow', () => {
+      document.body.classList.add('keyboard-open');
+    });
+    const keyHideListener = await Keyboard.addListener('keyboardDidHide', () => {
+      document.body.classList.remove('keyboard-open');
+    });
+    cleanups.push(() => {
+      keyShowListener.remove();
+      keyHideListener.remove();
+    });
+  } catch {
+    // Ignore if keyboard listener unsupported
+  }
+
+  try {
+    const backListener = await CapApp.addListener('backButton', ({ canGoBack }) => {
+      const handled = callbacks.onBackButton();
+      if (!handled) {
+        if (canGoBack) {
+          window.history.back();
+        } else {
+          CapApp.exitApp();
+        }
       }
-    }
-  });
+    });
 
-  const urlListener = await CapApp.addListener('appUrlOpen', async (event) => {
-    const handledAuth = await handleSupabaseDeepLinkUrl(event.url);
-    if (handledAuth) return;
-    const path = extractAppRouteFromDeepLink(event.url);
-    if (path) {
-      callbacks.onDeepLink(path);
-    }
-  });
+    const urlListener = await CapApp.addListener('appUrlOpen', async (event) => {
+      const handledAuth = await handleSupabaseDeepLinkUrl(event.url);
+      if (handledAuth) return;
+      const path = extractAppRouteFromDeepLink(event.url);
+      if (path) {
+        callbacks.onDeepLink(path);
+      }
+    });
 
-  const netStatus = await Network.getStatus();
-  callbacks.onNetworkChange(netStatus.connected);
-  const netListener = await Network.addListener('networkStatusChange', (status) => {
-    callbacks.onNetworkChange(status.connected);
-  });
+    cleanups.push(() => {
+      backListener.remove();
+      urlListener.remove();
+    });
+  } catch {
+    // Ignore if app listener setup fails
+  }
+
+  try {
+    const netStatus = await Network.getStatus();
+    callbacks.onNetworkChange(netStatus.connected);
+    const netListener = await Network.addListener('networkStatusChange', (status) => {
+      callbacks.onNetworkChange(status.connected);
+    });
+    cleanups.push(() => netListener.remove());
+  } catch {
+    callbacks.onNetworkChange(navigator.onLine);
+  }
 
   return () => {
-    keyShowListener.remove();
-    keyHideListener.remove();
-    backListener.remove();
-    urlListener.remove();
-    netListener.remove();
+    for (const fn of cleanups) {
+      try {
+        fn();
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
   };
 }
 

@@ -11,31 +11,40 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
+        registerPlugin(NativePushGuardPlugin.class);
         super.onCreate(savedInstanceState);
         createDefaultNotificationChannel();
         configureWebViewForRealtimeMedia();
     }
 
     private void createDefaultNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            NotificationManager manager = getSystemService(NotificationManager.class);
-            if (manager == null) return;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                NotificationManager manager = getSystemService(NotificationManager.class);
+                if (manager == null) return;
 
-            NotificationChannel channel = new NotificationChannel(
-                "chatwave_messages",
-                "Messages & Calls",
-                NotificationManager.IMPORTANCE_HIGH
-            );
-            channel.setDescription("Real-time ChatWave message and call notifications");
-            channel.enableVibration(true);
-            manager.createNotificationChannel(channel);
+                NotificationChannel channel = new NotificationChannel(
+                    "chatwave_messages",
+                    "Messages & Calls",
+                    NotificationManager.IMPORTANCE_HIGH
+                );
+                channel.setDescription("Real-time ChatWave message and call notifications");
+                channel.enableVibration(true);
+                manager.createNotificationChannel(channel);
+            }
+        } catch (Throwable ignored) {
+            // Keep app launch resilient across OEM Android ROMs
         }
     }
 
     private void configureWebViewForRealtimeMedia() {
-        if (this.bridge != null && this.bridge.getWebView() != null) {
-            WebSettings settings = this.bridge.getWebView().getSettings();
-            settings.setMediaPlaybackRequiresUserGesture(false);
+        try {
+            if (this.bridge != null && this.bridge.getWebView() != null) {
+                WebSettings settings = this.bridge.getWebView().getSettings();
+                settings.setMediaPlaybackRequiresUserGesture(false);
+            }
+        } catch (Throwable ignored) {
+            // Ignore if WebView settings cannot be modified early
         }
     }
 }

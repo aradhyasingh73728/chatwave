@@ -1,4 +1,4 @@
-import { Capacitor } from '@capacitor/core';
+import { Capacitor, registerPlugin } from '@capacitor/core';
 import {
   PushNotifications,
   type ActionPerformed,
@@ -7,11 +7,28 @@ import {
 } from '@capacitor/push-notifications';
 import { apiRequest } from './api';
 
+interface NativePushGuardPlugin {
+  isFirebaseReady(): Promise<{ ready: boolean }>;
+}
+
+const NativePushGuard = registerPlugin<NativePushGuardPlugin>('NativePushGuard');
+
 const DEVICE_ID_STORAGE_KEY = 'cw_push_device_id';
 const DEVICE_TOKEN_STORAGE_KEY = 'cw_fcm_token';
 
 let listenersInitialized = false;
 let activeConversationOpenHandler: ((conversationId: string) => void) | null = null;
+
+async function isNativeFirebaseReady(): Promise<boolean> {
+  if (!Capacitor.isNativePlatform()) return false;
+  if (Capacitor.getPlatform() !== 'android') return true;
+  try {
+    const res = await NativePushGuard.isFirebaseReady();
+    return Boolean(res?.ready);
+  } catch {
+    return false;
+  }
+}
 
 function getPersistentDeviceId(): string {
   try {
@@ -100,7 +117,8 @@ async function attachPushListeners(): Promise<void> {
 
 /**
  * Registers native Android/iOS push notifications via Capacitor PushNotifications (FCM).
- * Gracefully handles missing Firebase config (`google-services.json`) without crashing the app.
+ * Verifies FirebaseApp is initialized before calling PushNotifications.register() because
+ * @capacitor/push-notifications crashes the Android process if google-services.json is absent.
  */
 export async function registerNativePushNotifications(options?: {
   promptIfNeeded?: boolean;
@@ -111,6 +129,16 @@ export async function registerNativePushNotifications(options?: {
 
   try {
     await ensureAndroidNotificationChannel();
+
+    const firebaseReady = await isNativeFirebaseReady();
+    if (!firebaseReady) {
+      return {
+        ok: false,
+        message:
+          'Background FCM push is disabled because android/app/google-services.json is not bundled in this APK.',
+      };
+    }
+
     await attachPushListeners();
 
     let perm = await PushNotifications.checkPermissions();
@@ -167,7 +195,9 @@ export async function unregisterNativePushNotifications(): Promise<void> {
 
   try {
     localStorage.removeItem(DEVICE_TOKEN_STORAGE_KEY);
-    await PushNotifications.unregister();
+    if (await isNativeFirebaseReady()) {
+      await PushNotifications.unregister();
+    }
   } catch {
     // Ignore when FCM is unconfigured
   }
