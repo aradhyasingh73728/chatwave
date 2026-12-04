@@ -1,7 +1,7 @@
 import cors from 'cors';
 import express from 'express';
 import helmet from 'helmet';
-import { env } from './config/env.js';
+import { createCorsOriginCallback } from './config/cors.js';
 import { errorHandler } from './middleware/errorHandler.js';
 import { generalApiLimiter } from './middleware/rateLimit.js';
 import { callsRouter } from './routes/calls.js';
@@ -28,16 +28,9 @@ export function createApiApp(): express.Express {
     })
   );
 
-  const allowedOrigins = [env.appUrl, 'http://localhost:3000', 'capacitor://localhost', 'http://localhost'];
   app.use(
     cors({
-      origin: (origin, cb) => {
-        if (!origin || allowedOrigins.includes(origin) || origin.endsWith('.run.app')) {
-          cb(null, true);
-          return;
-        }
-        cb(null, false);
-      },
+      origin: createCorsOriginCallback(),
       credentials: true,
     })
   );
