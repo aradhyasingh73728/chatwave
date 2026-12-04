@@ -57,6 +57,7 @@ export async function initCapacitorLifecycle(callbacks: {
   onBackButton: () => boolean;
   onNetworkChange: (connected: boolean) => void;
   onDeepLink: (path: string) => void;
+  onAppStateChange?: (isActive: boolean) => void;
 }): Promise<() => void> {
   if (!Capacitor.isNativePlatform()) {
     const handleOnline = () => callbacks.onNetworkChange(true);
@@ -122,9 +123,14 @@ export async function initCapacitorLifecycle(callbacks: {
       }
     });
 
+    const stateListener = await CapApp.addListener('appStateChange', ({ isActive }) => {
+      callbacks.onAppStateChange?.(isActive);
+    });
+
     cleanups.push(() => {
       backListener.remove();
       urlListener.remove();
+      stateListener.remove();
     });
   } catch {
     // Ignore if app listener setup fails

@@ -16,6 +16,7 @@ import { useTheme } from '../context/ThemeContext';
 import { apiRequest } from '../lib/api';
 import { isNativeAndroid } from '../lib/capacitor';
 import { rotateLocalDeviceKeys } from '../lib/e2ee';
+import { isNativeFirebaseReady, openNativeNotificationSettings } from '../lib/nativePush';
 import { subscribeBrowserWebPush } from '../lib/webPush';
 import { Avatar } from './BrandLogo';
 
@@ -31,12 +32,16 @@ export function SettingsScreen() {
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [nativeFirebaseBundled, setNativeFirebaseBundled] = useState<boolean | null>(null);
 
   useEffect(() => {
     if (profile) {
       setDisplayName(profile.display_name);
       setUsername(profile.username || '');
       setBio(profile.bio || '');
+    }
+    if (isNativeAndroid()) {
+      isNativeFirebaseReady().then(setNativeFirebaseBundled).catch(() => setNativeFirebaseBundled(false));
     }
     apiRequest<{ devices: DeviceSessionBundle[] }>('/api/keys/devices/me')
       .then((res) => setDevices(res.devices))
@@ -242,9 +247,11 @@ export function SettingsScreen() {
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                 {isNativeAndroid()
-                  ? configStatus?.fcmConfigured
-                    ? 'Android FCM push delivery is active on the server.'
-                    : 'Android in-app Socket.IO/Realtime alerts active. Configure FCM server credentials & google-services.json for background push.'
+                  ? configStatus?.fcmConfigured && nativeFirebaseBundled !== false
+                    ? 'Android FCM background push delivery is active.'
+                    : nativeFirebaseBundled === false
+                      ? 'android/app/google-services.json is missing from this APK build; background FCM is unavailable until Firebase Android setup is completed.'
+                      : 'Server FCM credentials are not configured yet; background push requires Render FCM environment variables and google-services.json.'
                   : configStatus?.vapidSource === 'generated_dev'
                     ? 'Development Web Push active via server-generated VAPID keypair.'
                     : configStatus?.vapidSource === 'env'
@@ -252,13 +259,25 @@ export function SettingsScreen() {
                       : 'Background Web Push disabled; in-app Supabase Realtime alerts remain active.'}
               </p>
             </div>
-            <button
-              onClick={enableNotifications}
-              disabled={!isNativeAndroid() && Boolean(configStatus && !configStatus.webPushConfigured)}
-              className="px-3 py-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-xs font-medium disabled:opacity-50 shrink-0"
-            >
-              Register Push Device
-            </button>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {isNativeAndroid() && (
+                <button
+                  onClick={() => {
+                    void openNativeNotificationSettings();
+                  }}
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium"
+                >
+                  Sound &amp; Channel Settings
+                </button>
+              )}
+              <button
+                onClick={enableNotifications}
+                disabled={!isNativeAndroid() && Boolean(configStatus && !configStatus.webPushConfigured)}
+                className="px-3 py-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-xs font-medium disabled:opacity-50 shrink-0"
+              >
+                Register Push Device
+              </button>
+            </div>
           </div>
           <label className="flex items-center justify-between text-sm">
             <span>Direct message alerts</span>

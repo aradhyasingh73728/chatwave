@@ -1,13 +1,19 @@
-import { createSign } from 'node:crypto';
+import { createHash } from 'node:crypto';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { cert, getApps, initializeApp, type App as FirebaseApp } from 'firebase-admin/app';
+import {
+  getMessaging,
+  type BatchResponse,
+  type MulticastMessage,
+} from 'firebase-admin/messaging';
+import { sendNotification, setVapidDetails } from 'web-push';
 import { getRuntimeFcmConfig, getRuntimeVapidConfig } from '../config/env.js';
 import { getSupabaseAdmin } from '../config/supabase.js';
-import { sendNotification, setVapidDetails } from 'web-push';
 
 let configuredVapidSignature: string | null = null;
-let cachedGoogleAccessToken: {
-  token: string;
-  expiresAtMs: number;
-  cacheKey: string;
+let cachedFirebaseApp: {
+  signature: string;
+  app: FirebaseApp;
 } | null = null;
 
 function ensureWebPush(): boolean {
@@ -23,103 +29,149 @@ function ensureWebPush(): boolean {
   return true;
 }
 
-function base64UrlEncode(input: Buffer | string): string {
-  return Buffer.from(input)
-    .toString('base64')
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_')
-    .replace(/=+$/g, '');
-}
-
-async function getFcmAccessToken(): Promise<{ projectId: string; accessToken: string } | null> {
+function getFirebaseAdminApp(): FirebaseApp | null {
   const fcm = getRuntimeFcmConfig();
   if (!fcm.configured || !fcm.projectId || !fcm.clientEmail || !fcm.privateKey) {
     return null;
   }
 
-  const nowMs = Date.now();
-  const cacheKey = `${fcm.projectId}:${fcm.clientEmail}`;
-  if (
-    cachedGoogleAccessToken &&
-    cachedGoogleAccessToken.cacheKey === cacheKey &&
-    cachedGoogleAccessToken.expiresAtMs - 60_000 > nowMs
-  ) {
-    return { projectId: fcm.projectId, accessToken: cachedGoogleAccessToken.token };
+  const signature = createHash('sha256')
+    .update(`${fcm.projectId}|${fcm.clientEmail}|${fcm.privateKey}`)
+    .digest('hex')
+    .slice(0, 16);
+
+  if (cachedFirebaseApp && cachedFirebaseApp.signature === signature) {
+    return cachedFirebaseApp.app;
   }
 
-  const iat = Math.floor(nowMs / 1000);
-  const exp = iat + 3600;
-  const header = base64UrlEncode(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
-  const claimSet = base64UrlEncode(
-    JSON.stringify({
-      iss: fcm.clientEmail,
-      scope: 'https://www.googleapis.com/auth/firebase.messaging',
-      aud: 'https://oauth2.googleapis.com/token',
-      iat,
-      exp,
-    })
+  const appName = `chatwave-fcm-${signature}`;
+  const existing = getApps().find((a) => a.name === appName);
+  const app =
+    existing ||
+    initializeApp(
+      {
+        credential: cert({
+          projectId: fcm.projectId,
+          clientEmail: fcm.clientEmail,
+          privateKey: fcm.privateKey,
+        }),
+      },
+      appName
+    );
+
+  cachedFirebaseApp = { signature, app };
+  return app;
+}
+
+export function isInvalidFcmTokenError(err: unknown): boolean {
+  const code = String((err as { code?: string })?.code || '');
+  const msg = String((err as { message?: string })?.message || '');
+  return (
+    /registration-token-not-registered|invalid-registration-token|mismatched-credential|invalid-argument/i.test(
+      code
+    ) || /UNREGISTERED|NOT_FOUND|Requested entity was not found|Invalid registration token/i.test(msg)
   );
-
-  const signingInput = `${header}.${claimSet}`;
-  const signer = createSign('RSA-SHA256');
-  signer.update(signingInput);
-  signer.end();
-  const signature = base64UrlEncode(signer.sign(fcm.privateKey));
-  const assertion = `${signingInput}.${signature}`;
-
-  const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
-      assertion,
-    }),
-  });
-
-  if (!tokenRes.ok) {
-    return null;
-  }
-
-  const tokenJson = (await tokenRes.json()) as { access_token?: string; expires_in?: number };
-  if (!tokenJson.access_token) {
-    return null;
-  }
-
-  cachedGoogleAccessToken = {
-    token: tokenJson.access_token,
-    expiresAtMs: nowMs + (tokenJson.expires_in || 3600) * 1000,
-    cacheKey,
-  };
-
-  return { projectId: fcm.projectId, accessToken: tokenJson.access_token };
 }
 
 export interface PushPayload {
   recipientUserIds: string[];
+  senderUserId?: string;
   category: 'message' | 'group' | 'call';
   title: string;
   body: string;
+  timestamp?: string;
+  isEncrypted?: boolean;
   data?: Record<string, string>;
+}
+
+export type FcmMulticastSender = (message: MulticastMessage) => Promise<BatchResponse>;
+
+export function buildFcmMulticastPayload(params: {
+  tokens: string[];
+  title: string;
+  body: string;
+  category: 'message' | 'group' | 'call';
+  timestamp?: string;
+  data?: Record<string, string>;
+}): MulticastMessage {
+  const stringData: Record<string, string> = {
+    category: params.category,
+  };
+
+  for (const [k, v] of Object.entries(params.data || {})) {
+    if (v !== undefined && v !== null) {
+      stringData[k] = String(v);
+    }
+  }
+
+  const parsedDate = params.timestamp ? new Date(params.timestamp) : new Date();
+  const eventTimestamp = Number.isNaN(parsedDate.getTime()) ? new Date() : parsedDate;
+  const channelId = params.category === 'call' ? 'chatwave_calls' : 'chatwave_messages';
+  const tag =
+    stringData.messageId ||
+    (stringData.callId ? `call:${stringData.callId}` : undefined);
+
+  return {
+    tokens: params.tokens,
+    notification: {
+      title: params.title,
+      body: params.body,
+    },
+    data: stringData,
+    android: {
+      priority: 'high',
+      ttl: params.category === 'call' ? 60_000 : 28 * 24 * 3600 * 1000,
+      ...(params.category === 'call' && stringData.callId
+        ? { collapseKey: `call_${stringData.callId}` }
+        : {}),
+      notification: {
+        channelId,
+        icon: 'ic_stat_chatwave',
+        color: '#059669',
+        sound: 'default',
+        defaultSound: true,
+        defaultVibrateTimings: true,
+        eventTimestamp,
+        ...(tag ? { tag } : {}),
+      },
+    },
+  };
 }
 
 /**
  * Dispatches notifications across three channels:
  * 1. Persists in `public.notifications` (powers Supabase Realtime in-app & history feed)
  * 2. Browser Web Push (VAPID via `web_push_subscriptions`)
- * 3. Native Android/iOS Push (FCM HTTP v1 via `device_push_tokens` when configured)
+ * 3. Native Android/iOS Push (Firebase Admin SDK -> FCM HTTP v1 via `device_push_tokens`)
  */
-export async function sendPushNotification(payload: PushPayload): Promise<{
+export async function sendPushNotification(
+  payload: PushPayload,
+  deps?: {
+    supabase?: SupabaseClient | null;
+    fcmMulticastSender?: FcmMulticastSender | null;
+  }
+): Promise<{
   stored: number;
   webPushSent: number;
   fcmPushSent: number;
+  deactivatedFcmTokens: number;
   skippedReason?: string;
 }> {
-  const supabase = getSupabaseAdmin();
-  if (!supabase || payload.recipientUserIds.length === 0) {
+  const supabase = deps?.supabase !== undefined ? deps.supabase : getSupabaseAdmin();
+  const candidateRecipients = Array.from(
+    new Set(
+      payload.recipientUserIds.filter(
+        (uid) => Boolean(uid) && uid !== payload.senderUserId
+      )
+    )
+  );
+
+  if (!supabase || candidateRecipients.length === 0) {
     return {
       stored: 0,
       webPushSent: 0,
       fcmPushSent: 0,
+      deactivatedFcmTokens: 0,
       skippedReason: 'SUPABASE_UNCONFIGURED_OR_EMPTY',
     };
   }
@@ -128,13 +180,13 @@ export async function sendPushNotification(payload: PushPayload): Promise<{
   const { data: settingsRows } = await supabase
     .from('user_settings')
     .select('user_id, notify_messages, notify_groups, notify_calls, notify_preview')
-    .in('user_id', payload.recipientUserIds);
+    .in('user_id', candidateRecipients);
 
   const settingsMap = new Map(
     (settingsRows || []).map((row) => [row.user_id as string, row])
   );
 
-  const allowedUsers = payload.recipientUserIds.filter((uid) => {
+  const allowedUsers = candidateRecipients.filter((uid) => {
     const s = settingsMap.get(uid);
     if (!s) return true;
     if (payload.category === 'message') return Boolean(s.notify_messages);
@@ -148,18 +200,18 @@ export async function sendPushNotification(payload: PushPayload): Promise<{
       stored: 0,
       webPushSent: 0,
       fcmPushSent: 0,
+      deactivatedFcmTokens: 0,
       skippedReason: 'USER_PREFERENCES_DISABLED',
     };
   }
 
   const resolveBodyForUser = (uid: string): string => {
     const userSettings = settingsMap.get(uid);
-    const hidePreview = userSettings && userSettings.notify_preview === false;
-    return hidePreview
-      ? payload.category === 'call'
-        ? 'Incoming call'
-        : 'New encrypted message'
-      : payload.body;
+    const hidePreview = Boolean(userSettings && userSettings.notify_preview === false);
+    if (payload.isEncrypted || hidePreview) {
+      return payload.category === 'call' ? 'Incoming call' : 'You have a new message';
+    }
+    return payload.body;
   };
 
   // 1. Insert into Supabase notifications table
@@ -219,10 +271,22 @@ export async function sendPushNotification(payload: PushPayload): Promise<{
     }
   }
 
-  // 3. Native Mobile FCM HTTP v1 Push
+  // 3. Native Mobile FCM Push via Firebase Admin SDK
   let fcmPushSent = 0;
-  const fcmAuth = await getFcmAccessToken().catch(() => null);
-  if (fcmAuth) {
+  const staleDeviceIds: string[] = [];
+
+  let multicastSender: FcmMulticastSender | null = null;
+  if (deps?.fcmMulticastSender !== undefined) {
+    multicastSender = deps.fcmMulticastSender;
+  } else {
+    const firebaseApp = getFirebaseAdminApp();
+    if (firebaseApp) {
+      const messaging = getMessaging(firebaseApp);
+      multicastSender = (msg) => messaging.sendEachForMulticast(msg);
+    }
+  }
+
+  if (multicastSender) {
     const { data: deviceTokens } = await supabase
       .from('device_push_tokens')
       .select('id, user_id, token, platform')
@@ -230,66 +294,58 @@ export async function sendPushNotification(payload: PushPayload): Promise<{
       .eq('is_active', true)
       .eq('provider', 'fcm');
 
-    const staleDeviceIds: string[] = [];
+    // Group active device tokens by resolved privacy body so users with notify_preview=false
+    // receive privacy-masked payloads while still benefiting from multicast batching.
+    const tokensByBody = new Map<string, Array<{ id: string; token: string }>>();
     for (const dt of deviceTokens || []) {
-      const notificationBody = resolveBodyForUser(dt.user_id as string);
-      const stringData: Record<string, string> = {
-        category: payload.category,
-        ...(payload.data || {}),
-      };
+      const tokenStr = String(dt.token || '').trim();
+      if (!tokenStr) continue;
+      const resolvedBody = resolveBodyForUser(dt.user_id as string);
+      const list = tokensByBody.get(resolvedBody) || [];
+      list.push({ id: dt.id as string, token: tokenStr });
+      tokensByBody.set(resolvedBody, list);
+    }
 
-      try {
-        const fcmRes = await fetch(
-          `https://fcm.googleapis.com/v1/projects/${fcmAuth.projectId}/messages:send`,
-          {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${fcmAuth.accessToken}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              message: {
-                token: dt.token,
-                notification: {
-                  title: payload.title,
-                  body: notificationBody,
-                },
-                data: stringData,
-                android: {
-                  priority: 'HIGH',
-                  notification: {
-                    channel_id: 'chatwave_messages',
-                    sound: 'default',
-                  },
-                },
-              },
-            }),
-          }
-        );
+    for (const [resolvedBody, targets] of tokensByBody.entries()) {
+      // FCM multicast supports up to 500 tokens per batch
+      for (let i = 0; i < targets.length; i += 500) {
+        const chunk = targets.slice(i, i + 500);
+        const multicastMessage = buildFcmMulticastPayload({
+          tokens: chunk.map((t) => t.token),
+          title: payload.title,
+          body: resolvedBody,
+          category: payload.category,
+          timestamp: payload.timestamp,
+          data: payload.data,
+        });
 
-        if (fcmRes.ok) {
-          fcmPushSent += 1;
-        } else {
-          const errText = await fcmRes.text().catch(() => '');
-          if (
-            fcmRes.status === 404 ||
-            /UNREGISTERED|NOT_FOUND|INVALID_ARGUMENT/i.test(errText)
-          ) {
-            staleDeviceIds.push(dt.id as string);
-          }
+        try {
+          const batchRes = await multicastSender(multicastMessage);
+          fcmPushSent += batchRes.successCount;
+
+          batchRes.responses.forEach((resp, idx) => {
+            if (!resp.success && isInvalidFcmTokenError(resp.error)) {
+              staleDeviceIds.push(chunk[idx].id);
+            }
+          });
+        } catch {
+          // Ignore transient FCM transport failures so chat persistence remains reliable
         }
-      } catch {
-        // Ignore transient network failure for individual device
       }
     }
 
     if (staleDeviceIds.length > 0) {
       await supabase
         .from('device_push_tokens')
-        .update({ is_active: false })
+        .update({ is_active: false, updated_at: new Date().toISOString() })
         .in('id', staleDeviceIds);
     }
   }
 
-  return { stored: storedCount, webPushSent, fcmPushSent };
+  return {
+    stored: storedCount,
+    webPushSent,
+    fcmPushSent,
+    deactivatedFcmTokens: staleDeviceIds.length,
+  };
 }

@@ -74,6 +74,7 @@ conversationsRouter.get('/', async (req: AuthenticatedRequest, res, next) => {
           conv.type === 'direct'
             ? convMembers.find((cm) => cm.user_id !== userId)
             : null;
+        const groupInfo = conv.type === 'group' ? groupMap.get(conv.id) || null : null;
 
         return {
           id: conv.id,
@@ -86,7 +87,17 @@ conversationsRouter.get('/', async (req: AuthenticatedRequest, res, next) => {
           muted_until: m.muted_until,
           my_role: m.role,
           peer: peerRow ? (peerRow.profile as unknown) : null,
-          group: conv.type === 'group' ? groupMap.get(conv.id) || null : null,
+          group: groupInfo
+            ? {
+                ...groupInfo,
+                members: convMembers.map((cm) => ({
+                  user_id: cm.user_id,
+                  role: cm.role,
+                  joined_at: '',
+                  profile: cm.profile,
+                })),
+              }
+            : null,
           last_message: conv.last_message_id ? msgMap.get(conv.last_message_id) || null : null,
         };
       })

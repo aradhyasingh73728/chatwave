@@ -46,8 +46,9 @@ export async function connectChatSocket(): Promise<Socket | null> {
     transports: ['websocket', 'polling'],
     reconnection: true,
     reconnectionAttempts: Infinity,
-    reconnectionDelay: 1000,
-    reconnectionDelayMax: 8000,
+    reconnectionDelay: 500,
+    reconnectionDelayMax: 5000,
+    timeout: 15000,
   });
 
   socketInstance.on('connect_error', async (err) => {
@@ -66,6 +67,12 @@ export async function connectChatSocket(): Promise<Socket | null> {
   });
 
   return socketInstance;
+}
+
+export function ensureChatSocketConnected(): void {
+  if (socketInstance && !socketInstance.connected) {
+    socketInstance.connect();
+  }
 }
 
 export function getChatSocket(): Socket | null {

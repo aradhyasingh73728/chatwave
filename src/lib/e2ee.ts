@@ -15,13 +15,14 @@ import { apiRequest } from './api';
 const DB_NAME = 'chatwave_e2ee_keystore';
 const STORE_NAME = 'device_bundles';
 const DEVICE_RECORD_KEY = 'primary_device_bundle';
-const BUNDLE_CACHE_TTL_MS = 60_000;
+const BUNDLE_CACHE_TTL_MS = 5 * 60_000;
 
 const deviceBundleMemoryCache = new Map<string, DeviceKeyBundle>();
 const conversationBundlesCache = new Map<
   string,
   { devices: DeviceSessionBundle[]; expiresAt: number }
 >();
+const inflightBundleRequests = new Map<string, Promise<DeviceSessionBundle[]>>();
 
 function openKeystoreDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -118,6 +119,44 @@ export async function rotateLocalDeviceKeys(
 
 export function clearConversationBundleCache(): void {
   conversationBundlesCache.clear();
+  inflightBundleRequests.clear();
+}
+
+async function fetchConversationBundles(uniqueSortedIds: string[]): Promise<DeviceSessionBundle[]> {
+  const cacheKey = uniqueSortedIds.join(',');
+  const existingReq = inflightBundleRequests.get(cacheKey);
+  if (existingReq) return existingReq;
+
+  const reqPromise = apiRequest<{ devices: DeviceSessionBundle[] }>(
+    '/api/keys/conversation-bundles',
+    {
+      method: 'POST',
+      body: JSON.stringify({ user_ids: uniqueSortedIds }),
+    }
+  )
+    .then((res) => {
+      const devices = res.devices || [];
+      conversationBundlesCache.set(cacheKey, {
+        devices,
+        expiresAt: Date.now() + BUNDLE_CACHE_TTL_MS,
+      });
+      return devices;
+    })
+    .finally(() => {
+      inflightBundleRequests.delete(cacheKey);
+    });
+
+  inflightBundleRequests.set(cacheKey, reqPromise);
+  return reqPromise;
+}
+
+export function prefetchConversationBundles(participantUserIds: string[]): void {
+  const uniqueSortedIds = Array.from(new Set(participantUserIds.filter(Boolean))).sort();
+  if (uniqueSortedIds.length === 0) return;
+  const cacheKey = uniqueSortedIds.join(',');
+  const cached = conversationBundlesCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) return;
+  fetchConversationBundles(uniqueSortedIds).catch(() => undefined);
 }
 
 export async function encryptOutgoingText(
@@ -129,27 +168,20 @@ export async function encryptOutgoingText(
   encryptionStatus: 'e2ee_verified' | 'transport_only';
 }> {
   try {
-    const uniqueSortedIds = Array.from(new Set(participantUserIds)).sort();
+    const uniqueSortedIds = Array.from(new Set(participantUserIds.filter(Boolean))).sort();
     const cacheKey = uniqueSortedIds.join(',');
     const now = Date.now();
     const cached = conversationBundlesCache.get(cacheKey);
 
     let devices: DeviceSessionBundle[];
-    if (cached && cached.expiresAt > now) {
+    if (cached) {
       devices = cached.devices;
+      // Stale-while-revalidate: never block active message send when cached bundles exist
+      if (cached.expiresAt <= now) {
+        fetchConversationBundles(uniqueSortedIds).catch(() => undefined);
+      }
     } else {
-      const res = await apiRequest<{ devices: DeviceSessionBundle[] }>(
-        '/api/keys/conversation-bundles',
-        {
-          method: 'POST',
-          body: JSON.stringify({ user_ids: uniqueSortedIds }),
-        }
-      );
-      devices = res.devices || [];
-      conversationBundlesCache.set(cacheKey, {
-        devices,
-        expiresAt: now + BUNDLE_CACHE_TTL_MS,
-      });
+      devices = await fetchConversationBundles(uniqueSortedIds);
     }
 
     if (devices.length === 0) {

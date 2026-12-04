@@ -6,8 +6,8 @@ export {
   normalizeE164Phone,
 } from '../../shared/phoneAuth';
 
-const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL || '').trim();
-const supabaseAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim();
+const supabaseUrl = (import.meta.env?.VITE_SUPABASE_URL || '').trim();
+const supabaseAnonKey = (import.meta.env?.VITE_SUPABASE_ANON_KEY || '').trim();
 
 export const isSupabaseClientConfigured = Boolean(supabaseUrl && supabaseAnonKey);
 

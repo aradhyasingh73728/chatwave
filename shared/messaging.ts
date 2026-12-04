@@ -105,10 +105,11 @@ export function mergeMessagesChronologically(
       return;
     }
 
-    // Prefer persisted server message (without local_status) over optimistic placeholder
+    // Prefer persisted server message (without local_status) over optimistic placeholder;
+    // when both are optimistic, prefer the incoming status update (e.g., sending <-> failed).
     const incomingIsServer = !msg.local_status;
     const prevIsOptimistic = Boolean(prev.local_status);
-    const primary = incomingIsServer || !prevIsOptimistic ? msg : prev;
+    const primary = incomingIsServer || prevIsOptimistic ? msg : prev;
     const secondary = primary === msg ? prev : msg;
 
     byKey.set(key, {

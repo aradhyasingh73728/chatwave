@@ -37,10 +37,22 @@ import { StatusScreen } from './components/StatusScreen';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider, useTheme } from './context/ThemeContext';
 import { apiRequest } from './lib/api';
-import { initCapacitorLifecycle, initRootNativeAuthDeepLinks } from './lib/capacitor';
-import { setPushNotificationNavigationHandler } from './lib/nativePush';
-import { connectChatSocket } from './lib/socket';
+import {
+  initCapacitorLifecycle,
+  initRootNativeAuthDeepLinks,
+  isNativeAndroid,
+} from './lib/capacitor';
+import {
+  clearDeliveredNotificationsForConversation,
+  initNativePushStartupListeners,
+  setActivePushConversationId,
+  setPushNotificationNavigationHandler,
+  syncNativePushRegistration,
+} from './lib/nativePush';
+import { connectChatSocket, ensureChatSocketConnected } from './lib/socket';
 import { supabase } from './lib/supabase';
+
+const EMPTY_TYPING_USERS: string[] = [];
 
 function JoinInviteHandler({ onJoined }: { onJoined: (convId: string) => void }) {
   const { inviteCode } = useParams<{ inviteCode: string }>();
@@ -91,10 +103,24 @@ function ChatWaveWorkspace() {
   const [starredMsgs, setStarredMsgs] = useState<ChatMessage[]>([]);
   const [isOnlineNetwork, setIsOnlineNetwork] = useState(navigator.onLine);
   const selectedConvIdRef = useRef<string | null>(selectedConvId);
+  const activeCallRef = useRef<ActiveCallState | null>(activeCall);
+  const profileRef = useRef<Profile | null>(profile);
 
   useEffect(() => {
     selectedConvIdRef.current = selectedConvId;
+    setActivePushConversationId(selectedConvId);
+    if (selectedConvId) {
+      void clearDeliveredNotificationsForConversation(selectedConvId);
+    }
   }, [selectedConvId]);
+
+  useEffect(() => {
+    activeCallRef.current = activeCall;
+  }, [activeCall]);
+
+  useEffect(() => {
+    profileRef.current = profile;
+  }, [profile]);
 
   const sortConversations = useCallback((list: ConversationSummary[]) => {
     return [...list].sort((a, b) => {
@@ -197,7 +223,12 @@ function ChatWaveWorkspace() {
     loadWorkspaceData();
   }, [profile, loadWorkspaceData]);
 
-  // Capacitor Android lifecycle, hardware back button, notification tap navigation & network recovery
+  const loadWorkspaceDataRef = useRef(loadWorkspaceData);
+  useEffect(() => {
+    loadWorkspaceDataRef.current = loadWorkspaceData;
+  }, [loadWorkspaceData]);
+
+  // Capacitor Android lifecycle, hardware back button, notification tap navigation & network/socket recovery
   useEffect(() => {
     setPushNotificationNavigationHandler((convId) => {
       setSelectedConvId(convId);
@@ -216,8 +247,8 @@ function ChatWaveWorkspace() {
     let cleanupFn: (() => void) | undefined;
     initCapacitorLifecycle({
       onBackButton: () => {
-        if (activeCall) return true;
-        if (selectedConvId) {
+        if (activeCallRef.current) return true;
+        if (selectedConvIdRef.current) {
           setSelectedConvId(null);
           return true;
         }
@@ -225,8 +256,15 @@ function ChatWaveWorkspace() {
       },
       onNetworkChange: (connected) => {
         setIsOnlineNetwork(connected);
-        if (connected && profile) {
-          loadWorkspaceData();
+        if (connected && profileRef.current) {
+          ensureChatSocketConnected();
+          loadWorkspaceDataRef.current();
+        }
+      },
+      onAppStateChange: (isActive) => {
+        if (isActive && profileRef.current) {
+          ensureChatSocketConnected();
+          void syncNativePushRegistration();
         }
       },
       onDeepLink: (path) => {
@@ -240,7 +278,7 @@ function ChatWaveWorkspace() {
       window.removeEventListener('chatwave:open-conversation', handleOpenConv);
       cleanupFn?.();
     };
-  }, [activeCall, selectedConvId, profile, loadWorkspaceData, navigate]);
+  }, [navigate]);
 
   // Socket.IO connection, presence, typing, delivery acks, missed-message sync & WebRTC call offers
   useEffect(() => {
@@ -432,12 +470,17 @@ function ChatWaveWorkspace() {
             (payload) => {
               const row = payload.new as { title?: string; body?: string; category?: string };
               if (
+                !isNativeAndroid() &&
                 document.visibilityState === 'hidden' &&
                 'Notification' in window &&
                 Notification.permission === 'granted' &&
                 row.title
               ) {
-                new Notification(row.title, { body: row.body || 'New update' });
+                try {
+                  new Notification(row.title, { body: row.body || 'New update' });
+                } catch {
+                  // WebView environments require ServiceWorker notifications
+                }
               }
             }
           )
@@ -467,6 +510,62 @@ function ChatWaveWorkspace() {
     applyReceiptToConversations,
     clearConversationUnread,
   ]);
+
+  const handleBackMobile = useCallback(() => {
+    setSelectedConvId(null);
+  }, []);
+
+  const handleLocalMessageSent = useCallback(
+    (msg: ChatMessage) => {
+      applyConversationMessage(msg, { isLocalOptimistic: true });
+    },
+    [applyConversationMessage]
+  );
+
+  const handleLocalMessageConfirmed = useCallback(
+    (msg: ChatMessage) => {
+      applyConversationMessage(msg, { isLocalOptimistic: true });
+    },
+    [applyConversationMessage]
+  );
+
+  const initiateCall = useCallback(
+    async (peer: Profile, callType: 'audio' | 'video', conversationId?: string) => {
+      const res = await apiRequest<{ call: { id: string } }>('/api/calls', {
+        method: 'POST',
+        body: JSON.stringify({
+          conversation_id: conversationId || null,
+          callee_id: peer.id,
+          call_type: callType,
+        }),
+      });
+      setActiveCall({
+        callId: res.call.id,
+        direction: 'outgoing',
+        callType,
+        peerId: peer.id,
+        peerName: peer.display_name,
+        peerAvatar: peer.avatar_url,
+        conversationId: conversationId || null,
+        status: 'ringing',
+      });
+    },
+    []
+  );
+
+  const selectedConv = conversations.find((c) => c.id === selectedConvId) || null;
+  const selectedConvRef = useRef<ConversationSummary | null>(selectedConv);
+  selectedConvRef.current = selectedConv;
+
+  const handleStartSelectedCall = useCallback(
+    (type: 'audio' | 'video') => {
+      const conv = selectedConvRef.current;
+      if (conv?.peer) {
+        void initiateCall(conv.peer, type, conv.id);
+      }
+    },
+    [initiateCall]
+  );
 
   if (!profile) {
     return (
@@ -506,8 +605,6 @@ function ChatWaveWorkspace() {
     );
   }
 
-  const selectedConv = conversations.find((c) => c.id === selectedConvId) || null;
-
   const startDirectChatWith = async (peerUserId: string) => {
     const res = await apiRequest<{ conversation: { id: string } }>('/api/conversations/direct', {
       method: 'POST',
@@ -517,27 +614,6 @@ function ChatWaveWorkspace() {
     setSelectedConvId(res.conversation.id);
     setShowNewChat(false);
     navigate('/');
-  };
-
-  const initiateCall = async (peer: Profile, callType: 'audio' | 'video', conversationId?: string) => {
-    const res = await apiRequest<{ call: { id: string } }>('/api/calls', {
-      method: 'POST',
-      body: JSON.stringify({
-        conversation_id: conversationId || null,
-        callee_id: peer.id,
-        call_type: callType,
-      }),
-    });
-    setActiveCall({
-      callId: res.call.id,
-      direction: 'outgoing',
-      callType,
-      peerId: peer.id,
-      peerName: peer.display_name,
-      peerAvatar: peer.avatar_url,
-      conversationId: conversationId || null,
-      status: 'ringing',
-    });
   };
 
   const navItems = [
@@ -636,19 +712,11 @@ function ChatWaveWorkspace() {
                         allConversations={conversations}
                         contacts={contacts}
                         currentUser={profile}
-                        typingUserIds={typingByConv[selectedConv.id] || []}
-                        onBackMobile={() => setSelectedConvId(null)}
-                        onStartCall={(type) => {
-                          if (selectedConv.peer) {
-                            initiateCall(selectedConv.peer, type, selectedConv.id);
-                          }
-                        }}
-                        onLocalMessageSent={(msg) =>
-                          applyConversationMessage(msg, { isLocalOptimistic: true })
-                        }
-                        onLocalMessageConfirmed={(msg) =>
-                          applyConversationMessage(msg, { isLocalOptimistic: true })
-                        }
+                        typingUserIds={typingByConv[selectedConv.id] || EMPTY_TYPING_USERS}
+                        onBackMobile={handleBackMobile}
+                        onStartCall={handleStartSelectedCall}
+                        onLocalMessageSent={handleLocalMessageSent}
+                        onLocalMessageConfirmed={handleLocalMessageConfirmed}
                         onLocalConversationRead={clearConversationUnread}
                         onConversationUpdated={loadWorkspaceData}
                       />
@@ -848,6 +916,7 @@ function AppRouter() {
   const { session, loading } = useAuth();
 
   useEffect(() => {
+    void initNativePushStartupListeners();
     let cleanup: (() => void) | undefined;
     initRootNativeAuthDeepLinks().then((fn) => {
       cleanup = fn;

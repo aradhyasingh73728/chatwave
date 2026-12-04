@@ -64,14 +64,14 @@ export function resolveUrlWithBase(pathOrUrl: string, apiBaseUrl: string): strin
 export function getApiBaseUrl(): string {
   return resolveBackendConfig({
     isNativePlatform: Capacitor.isNativePlatform(),
-    configuredBaseUrl: import.meta.env.VITE_API_BASE_URL,
+    configuredBaseUrl: import.meta.env?.VITE_API_BASE_URL,
   }).apiBaseUrl;
 }
 
 export function getSocketBaseUrl(): string {
   return resolveBackendConfig({
     isNativePlatform: Capacitor.isNativePlatform(),
-    configuredBaseUrl: import.meta.env.VITE_API_BASE_URL,
+    configuredBaseUrl: import.meta.env?.VITE_API_BASE_URL,
   }).socketUrl;
 }
 

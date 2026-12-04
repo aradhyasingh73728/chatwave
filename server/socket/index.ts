@@ -361,10 +361,16 @@ export function attachSocketServer(
         if (!targetOnline && supabase) {
           sendPushNotification({
             recipientUserIds: [payload.targetUserId],
+            senderUserId: userId,
             category: 'call',
             title: socket.data.user.displayName || 'Incoming Call',
             body: `Incoming ${payload.callType.includes('video') ? 'video' : 'audio'} call`,
-            data: { callId: payload.callId, callType: payload.callType },
+            timestamp: new Date().toISOString(),
+            data: {
+              callId: payload.callId,
+              callType: payload.callType,
+              ...(payload.conversationId ? { conversationId: payload.conversationId } : {}),
+            },
           }).catch(() => undefined);
         }
       }

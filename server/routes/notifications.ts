@@ -137,12 +137,23 @@ notificationsRouter.post('/device-push/register', async (req: AuthenticatedReque
     const supabase = getSupabaseAdmin()!;
     const nowIso = new Date().toISOString();
 
-    // Reassign token ownership cleanly if device switched user accounts
+    // Deactivate any previous user's active registration on this physical device
     await supabase
       .from('device_push_tokens')
       .update({ is_active: false, updated_at: nowIso })
-      .eq('token', parsed.token)
+      .eq('device_id', parsed.device_id)
+      .eq('provider', parsed.provider)
       .neq('user_id', req.user!.id);
+
+    // Clear stale rotated token for this (user_id, device_id, provider) before upserting on `token`
+    // so token refresh never triggers a UNIQUE(user_id, device_id, provider) conflict.
+    await supabase
+      .from('device_push_tokens')
+      .delete()
+      .eq('user_id', req.user!.id)
+      .eq('device_id', parsed.device_id)
+      .eq('provider', parsed.provider)
+      .neq('token', parsed.token);
 
     const { data, error } = await supabase
       .from('device_push_tokens')

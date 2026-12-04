@@ -83,6 +83,70 @@ export interface PersistMessagePayload {
   attachment_ids?: string[];
 }
 
+export function isConversationMemberMuted(
+  mutedUntil?: string | null,
+  nowMs = Date.now()
+): boolean {
+  if (!mutedUntil) return false;
+  const mutedMs = new Date(mutedUntil).getTime();
+  return !Number.isNaN(mutedMs) && mutedMs > nowMs;
+}
+
+export function buildNotificationContentForMessage(params: {
+  senderName: string;
+  conversationType: 'direct' | 'group';
+  groupName?: string | null;
+  payload: Pick<PersistMessagePayload, 'type' | 'body' | 'ciphertext' | 'encryption_status'>;
+}): {
+  title: string;
+  body: string;
+  isEncrypted: boolean;
+} {
+  const cleanSender = (params.senderName || '').trim() || 'ChatWave';
+  const cleanGroup = (params.groupName || '').trim();
+  const title =
+    params.conversationType === 'group' && cleanGroup
+      ? `${cleanSender} • ${cleanGroup}`
+      : cleanSender;
+
+  const isEncrypted =
+    params.payload.encryption_status === 'e2ee_verified' ||
+    Boolean(params.payload.ciphertext);
+
+  if (isEncrypted) {
+    return {
+      title,
+      body: 'You have a new message',
+      isEncrypted: true,
+    };
+  }
+
+  const trimmedBody = (params.payload.body || '').trim();
+  if (trimmedBody) {
+    return {
+      title,
+      body: trimmedBody.length > 160 ? `${trimmedBody.slice(0, 157)}...` : trimmedBody,
+      isEncrypted: false,
+    };
+  }
+
+  const fallbackByType: Record<ChatMessage['type'], string> = {
+    text: 'You have a new message',
+    image: 'Sent a photo',
+    video: 'Sent a video',
+    audio: 'Sent a voice message',
+    document: 'Sent a document',
+    system: 'New chat update',
+    call: 'Call update',
+  };
+
+  return {
+    title,
+    body: fallbackByType[params.payload.type] || 'Sent an attachment',
+    isEncrypted: false,
+  };
+}
+
 export async function persistIncomingMessage(params: {
   conversationId: string;
   senderId: string;
@@ -90,6 +154,7 @@ export async function persistIncomingMessage(params: {
   supabase?: AdminSupabaseClient | null;
   io?: SocketIOServer | null;
   excludeSocketId?: string;
+  pushNotifier?: typeof sendPushNotification;
 }): Promise<{
   message: ChatMessage;
   deduplicated: boolean;
@@ -98,23 +163,22 @@ export async function persistIncomingMessage(params: {
   const supabase = resolveSupabase(params.supabase);
   const { conversationId, senderId, payload } = params;
 
-  // Batch 1: Verify membership, conversation type, members, and sender profile in parallel
-  const [membershipRes, convRes, membersRes, senderProfileRes] = await Promise.all([
+  // Batch 1: Fetch all members (membership + mute status + recipients), conversation, group metadata, and sender profile in parallel
+  const [membersRes, convRes, groupRes, senderProfileRes] = await Promise.all([
     supabase
       .from('conversation_members')
-      .select('conversation_id, user_id, role')
-      .eq('conversation_id', conversationId)
-      .eq('user_id', senderId)
-      .maybeSingle(),
+      .select('user_id, role, muted_until')
+      .eq('conversation_id', conversationId),
     supabase
       .from('conversations')
       .select('id, type')
       .eq('id', conversationId)
       .maybeSingle(),
     supabase
-      .from('conversation_members')
-      .select('user_id')
-      .eq('conversation_id', conversationId),
+      .from('groups')
+      .select('name, only_admins_message')
+      .eq('conversation_id', conversationId)
+      .maybeSingle(),
     supabase
       .from('profiles')
       .select('id, display_name, username, avatar_url')
@@ -122,26 +186,31 @@ export async function persistIncomingMessage(params: {
       .maybeSingle(),
   ]);
 
-  if (membershipRes.error) throw new HttpError(500, membershipRes.error.message);
-  if (!membershipRes.data) {
+  if (membersRes.error) throw new HttpError(500, membersRes.error.message);
+  const memberRows = (membersRes.data || []) as Array<{
+    user_id: string;
+    role?: string;
+    muted_until?: string | null;
+  }>;
+  const senderMembership = memberRows.find((m) => m.user_id === senderId);
+  if (!senderMembership) {
     throw new HttpError(403, 'You are not a member of this conversation.');
   }
 
   const conv = convRes.data as { id: string; type: 'direct' | 'group' } | null;
+  const grp = groupRes.data as { name?: string | null; only_admins_message?: boolean } | null;
   if (conv?.type === 'group') {
-    const { data: grp } = await supabase
-      .from('groups')
-      .select('only_admins_message')
-      .eq('conversation_id', conversationId)
-      .maybeSingle();
-
-    if (grp?.only_admins_message && !['owner', 'admin'].includes(membershipRes.data.role as string)) {
+    if (grp?.only_admins_message && !['owner', 'admin'].includes(senderMembership.role || '')) {
       throw new HttpError(403, 'Only group admins can send messages in this group.');
     }
   }
 
-  const memberIds = (membersRes.data || []).map((m) => m.user_id as string);
+  const memberIds = memberRows.map((m) => m.user_id);
   const recipients = memberIds.filter((id) => id !== senderId);
+  const nowMs = Date.now();
+  const pushRecipients = memberRows
+    .filter((m) => m.user_id !== senderId && !isConversationMemberMuted(m.muted_until, nowMs))
+    .map((m) => m.user_id);
 
   // Batch 2: Insert directly; rely on UNIQUE (conversation_id, sender_id, client_msg_id) for idempotency
   const { data: inserted, error: insertError } = await supabase
@@ -286,19 +355,30 @@ export async function persistIncomingMessage(params: {
     }
   }
 
-  // Non-blocking push notification for offline/backgrounded recipients
-  if (recipients.length > 0) {
-    const senderName =
-      (senderProfileRes.data?.display_name as string | undefined) || 'ChatWave';
-    sendPushNotification({
-      recipientUserIds: recipients,
-      category: conv?.type === 'group' ? 'group' : 'message',
-      title: senderName,
-      body:
-        payload.encryption_status === 'e2ee_verified'
-          ? 'New encrypted message'
-          : payload.body || 'Sent an attachment',
-      data: { conversationId, messageId: inserted.id },
+  // Non-blocking push notification for eligible unmuted recipients (never sent to sender)
+  if (pushRecipients.length > 0) {
+    const convType = conv?.type === 'group' ? 'group' : 'direct';
+    const notifContent = buildNotificationContentForMessage({
+      senderName: (senderProfileRes.data?.display_name as string | undefined) || 'ChatWave',
+      conversationType: convType,
+      groupName: grp?.name,
+      payload,
+    });
+    const dispatchPush = params.pushNotifier || sendPushNotification;
+    dispatchPush({
+      recipientUserIds: pushRecipients,
+      senderUserId: senderId,
+      category: convType === 'group' ? 'group' : 'message',
+      title: notifContent.title,
+      body: notifContent.body,
+      isEncrypted: notifContent.isEncrypted,
+      timestamp: String(inserted.created_at),
+      data: {
+        conversationId,
+        messageId: String(inserted.id),
+        senderId,
+        sentAt: String(inserted.created_at),
+      },
     }).catch(() => undefined);
   }
 
