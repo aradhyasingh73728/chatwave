@@ -203,6 +203,7 @@ export interface ServiceConfigStatus {
   supabaseConfigured: boolean;
   supabaseAdminConfigured: boolean;
   webPushConfigured: boolean;
+  fcmConfigured: boolean;
   vapidSource: 'env' | 'generated_dev' | 'unconfigured';
   turnConfigured: boolean;
   webrtcMode: 'stun_and_turn' | 'stun_only_dev';

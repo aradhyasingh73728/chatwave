@@ -1,3 +1,4 @@
+import { resolveApiUrl } from './apiConfig';
 import { supabase } from './supabase';
 
 export class ApiError extends Error {
@@ -11,8 +12,13 @@ export class ApiError extends Error {
   }
 }
 
-async function getAccessToken(): Promise<string | null> {
+async function getAccessToken(forceRefresh = false): Promise<string | null> {
   if (!supabase) return null;
+  if (forceRefresh) {
+    const { data, error } = await supabase.auth.refreshSession();
+    if (error) return null;
+    return data.session?.access_token ?? null;
+  }
   const { data } = await supabase.auth.getSession();
   return data.session?.access_token ?? null;
 }
@@ -22,23 +28,58 @@ export async function apiRequest<T>(
   options: RequestInit = {},
   requireToken = true
 ): Promise<T> {
-  const headers = new Headers(options.headers || {});
-  if (!(options.body instanceof FormData) && !headers.has('Content-Type')) {
-    headers.set('Content-Type', 'application/json');
-  }
+  const targetUrl = resolveApiUrl(path);
 
+  const executeFetch = async (token: string | null) => {
+    const headers = new Headers(options.headers || {});
+    if (!(options.body instanceof FormData) && !headers.has('Content-Type')) {
+      headers.set('Content-Type', 'application/json');
+    }
+    if (token) {
+      headers.set('Authorization', `Bearer ${token}`);
+    }
+    try {
+      return await fetch(targetUrl, {
+        ...options,
+        headers,
+      });
+    } catch (err) {
+      const baseMsg = err instanceof Error ? err.message : 'Network request failed';
+      if (err instanceof TypeError || /failed to fetch|networkerror|load failed/i.test(baseMsg)) {
+        let originHint = window.location.origin;
+        try {
+          originHint = targetUrl.startsWith('http')
+            ? new URL(targetUrl).origin
+            : window.location.origin;
+        } catch {
+          // keep fallback
+        }
+        throw new ApiError(
+          0,
+          `Cannot reach server (${originHint}). Check internet connection, wait 30s if backend is waking up, or verify the latest backend is deployed with Capacitor CORS support.`
+        );
+      }
+      throw err;
+    }
+  };
+
+  let token: string | null = null;
   if (requireToken) {
-    const token = await getAccessToken();
+    token = await getAccessToken(false);
     if (!token) {
       throw new ApiError(401, 'Authentication session is missing.');
     }
-    headers.set('Authorization', `Bearer ${token}`);
   }
 
-  const response = await fetch(path, {
-    ...options,
-    headers,
-  });
+  let response = await executeFetch(token);
+
+  // Retry once on expired mobile/backgrounded JWT via Supabase session refresh
+  if (response.status === 401 && requireToken && supabase) {
+    const refreshedToken = await getAccessToken(true);
+    if (refreshedToken && refreshedToken !== token) {
+      response = await executeFetch(refreshedToken);
+    }
+  }
 
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {

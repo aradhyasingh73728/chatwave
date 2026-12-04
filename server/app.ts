@@ -28,12 +28,16 @@ export function createApiApp(): express.Express {
     })
   );
 
-  app.use(
-    cors({
-      origin: createCorsOriginCallback(),
-      credentials: true,
-    })
-  );
+  const corsOptions: cors.CorsOptions = {
+    origin: createCorsOriginCallback(),
+    credentials: true,
+    methods: ['GET', 'HEAD', 'PUT', 'PATCH', 'POST', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
+    optionsSuccessStatus: 204,
+  };
+
+  app.use(cors(corsOptions));
+  app.options('*', cors(corsOptions));
 
   app.use(express.json({ limit: '2mb' }));
   app.use('/api', generalApiLimiter);

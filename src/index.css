@@ -11,6 +11,12 @@
   html {
     font-family: var(--font-sans);
     scroll-behavior: smooth;
+    height: 100%;
+  }
+
+  body, #root {
+    height: 100%;
+    overscroll-behavior-y: none;
   }
 
   h1, h2, h3, h4, .font-display {
@@ -35,9 +41,13 @@
   background-size: 22px 22px;
 }
 
-/* Safe area padding helpers for Android/mobile notches */
+/* Safe area padding helpers for Android/mobile notches and gesture bars */
 .pb-safe {
   padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+body.keyboard-open .pb-safe {
+  padding-bottom: 0.5rem;
 }
 
 .pt-safe {

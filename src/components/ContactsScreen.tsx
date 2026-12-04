@@ -116,7 +116,7 @@ export function ContactsScreen({
 
         {/* Search Directory */}
         <form onSubmit={handleSearch} className="flex gap-2">
-          <div className="relative flex-1">
+          <div className="relative flex-1 min-w-0">
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
               type="search"
@@ -229,7 +229,7 @@ export function ContactsScreen({
       {/* Explicit Consent Contact Sync Modal */}
       {syncModal && (
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-4">
+          <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-4">
             <div className="flex items-center gap-2 text-emerald-700 dark:text-emerald-400">
               <ShieldAlert className="w-5 h-5" />
               <h3 className="font-display font-bold">Privacy-First Contact Discovery</h3>
@@ -287,7 +287,7 @@ export function ContactsScreen({
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
           <form
             onSubmit={submitReport}
-            className="w-full max-w-sm rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-4"
+            className="w-full max-w-sm max-h-[90dvh] overflow-y-auto rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-4"
           >
             <h3 className="font-display font-bold">Report {reportUser.display_name}</h3>
             <select

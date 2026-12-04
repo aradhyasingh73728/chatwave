@@ -1,9 +1,14 @@
-import { Router } from 'express';
-import { getRuntimeVapidConfig } from '../config/env.js';
+import { Router, type NextFunction, type Response } from 'express';
+import { getRuntimeFcmConfig, getRuntimeVapidConfig } from '../config/env.js';
 import { getSupabaseAdmin } from '../config/supabase.js';
 import { requireAuth, type AuthenticatedRequest } from '../middleware/auth.js';
 import { HttpError } from '../middleware/errorHandler.js';
-import { uuidSchema, webPushSubscriptionSchema } from '../validation/schemas.js';
+import {
+  devicePushRegisterSchema,
+  devicePushUnregisterSchema,
+  uuidSchema,
+  webPushSubscriptionSchema,
+} from '../validation/schemas.js';
 
 export const notificationsRouter = Router();
 
@@ -125,3 +130,78 @@ notificationsRouter.delete('/web-push/subscribe', async (req: AuthenticatedReque
     next(err);
   }
 });
+
+notificationsRouter.post('/device-push/register', async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const parsed = devicePushRegisterSchema.parse(req.body);
+    const supabase = getSupabaseAdmin()!;
+    const nowIso = new Date().toISOString();
+
+    // Reassign token ownership cleanly if device switched user accounts
+    await supabase
+      .from('device_push_tokens')
+      .update({ is_active: false, updated_at: nowIso })
+      .eq('token', parsed.token)
+      .neq('user_id', req.user!.id);
+
+    const { data, error } = await supabase
+      .from('device_push_tokens')
+      .upsert(
+        {
+          user_id: req.user!.id,
+          device_id: parsed.device_id,
+          platform: parsed.platform,
+          provider: parsed.provider,
+          token: parsed.token,
+          is_active: true,
+          updated_at: nowIso,
+        },
+        { onConflict: 'token' }
+      )
+      .select('id, platform, provider, is_active, updated_at')
+      .single();
+
+    if (error) throw new HttpError(400, error.message);
+
+    res.status(201).json({
+      registered: true,
+      deviceToken: data,
+      fcmConfigured: getRuntimeFcmConfig().configured,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const handleDevicePushUnregister = async (
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const parsed = devicePushUnregisterSchema.parse(req.body || {});
+    const supabase = getSupabaseAdmin()!;
+    const nowIso = new Date().toISOString();
+
+    let query = supabase
+      .from('device_push_tokens')
+      .update({ is_active: false, updated_at: nowIso })
+      .eq('user_id', req.user!.id);
+
+    if (parsed.token) {
+      query = query.eq('token', parsed.token);
+    } else if (parsed.device_id) {
+      query = query.eq('device_id', parsed.device_id);
+    }
+
+    const { error } = await query;
+    if (error) throw new HttpError(400, error.message);
+
+    res.json({ unregistered: true });
+  } catch (err) {
+    next(err);
+  }
+};
+
+notificationsRouter.delete('/device-push/unregister', handleDevicePushUnregister);
+notificationsRouter.post('/device-push/unregister', handleDevicePushUnregister);

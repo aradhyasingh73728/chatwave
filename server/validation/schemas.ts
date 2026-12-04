@@ -143,6 +143,18 @@ export const webPushSubscriptionSchema = z.object({
   }),
 });
 
+export const devicePushRegisterSchema = z.object({
+  device_id: z.string().trim().min(4).max(160),
+  platform: z.enum(['android', 'ios', 'web']).default('android'),
+  provider: z.literal('fcm').default('fcm'),
+  token: z.string().trim().min(20).max(4096),
+});
+
+export const devicePushUnregisterSchema = z.object({
+  device_id: z.string().trim().min(4).max(160).optional(),
+  token: z.string().trim().min(10).max(4096).optional(),
+});
+
 export const deviceKeyRegisterSchema = z.object({
   device_id: z.string().min(4).max(128),
   device_name: z.string().trim().min(1).max(100),

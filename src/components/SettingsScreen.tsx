@@ -235,23 +235,27 @@ export function SettingsScreen() {
 
         {/* Notifications */}
         <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4">
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="font-display font-bold flex items-center gap-2 text-base">
                 <Bell className="w-4 h-4 text-emerald-600" /> Notifications
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                {configStatus?.vapidSource === 'generated_dev'
-                  ? 'Development Web Push active via server-generated VAPID keypair.'
-                  : configStatus?.vapidSource === 'env'
-                    ? 'Persistent VAPID Web Push keys configured.'
-                    : 'Background Web Push disabled; in-app Supabase Realtime alerts remain active.'}
+                {isNativeAndroid()
+                  ? configStatus?.fcmConfigured
+                    ? 'Android FCM push delivery is active on the server.'
+                    : 'Android in-app Socket.IO/Realtime alerts active. Configure FCM server credentials & google-services.json for background push.'
+                  : configStatus?.vapidSource === 'generated_dev'
+                    ? 'Development Web Push active via server-generated VAPID keypair.'
+                    : configStatus?.vapidSource === 'env'
+                      ? 'Persistent VAPID Web Push keys configured.'
+                      : 'Background Web Push disabled; in-app Supabase Realtime alerts remain active.'}
               </p>
             </div>
             <button
               onClick={enableNotifications}
-              disabled={configStatus ? !configStatus.webPushConfigured : false}
-              className="px-3 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-xs font-medium disabled:opacity-50 shrink-0"
+              disabled={!isNativeAndroid() && Boolean(configStatus && !configStatus.webPushConfigured)}
+              className="px-3 py-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-xs font-medium disabled:opacity-50 shrink-0"
             >
               Register Push Device
             </button>

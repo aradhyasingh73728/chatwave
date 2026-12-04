@@ -12,6 +12,7 @@ test('Migrations: ordered migration files exist with no destructive DROP TABLE /
     '002_rls_and_storage.sql',
     '003_web_push_and_notifications.sql',
     '004_receipt_monotonic_and_fast_messaging.sql',
+    '005_push_device_tokens.sql',
   ]);
 
   for (const file of files) {
@@ -77,5 +78,16 @@ test('Migrations: 004 enforces monotonic receipts and restricts unread RPC to se
       sql004
     )
   );
+});
+
+test('Migrations: 005 creates device_push_tokens with RLS enabled and service_role-only privileges', () => {
+  const sql005 = fs.readFileSync(path.join(migrationsDir, '005_push_device_tokens.sql'), 'utf8');
+  assert.ok(/to_regclass\('public\.profiles'\)/i.test(sql005));
+  assert.ok(/CREATE TABLE IF NOT EXISTS public\.device_push_tokens/i.test(sql005));
+  assert.ok(/ALTER TABLE public\.device_push_tokens ENABLE ROW LEVEL SECURITY;/i.test(sql005));
+  assert.ok(
+    /REVOKE ALL ON TABLE public\.device_push_tokens FROM PUBLIC, anon, authenticated;/i.test(sql005)
+  );
+  assert.ok(/GRANT ALL ON TABLE public\.device_push_tokens TO service_role;/i.test(sql005));
 });
 

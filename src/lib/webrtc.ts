@@ -1,10 +1,31 @@
 import { apiRequest } from './api';
+import { isNativeAndroid } from './capacitor';
 
 export interface IceConfigResponse {
   iceServers: RTCIceServer[];
   turnConfigured: boolean;
   mode?: 'stun_and_turn' | 'stun_only_dev';
   notice?: string;
+}
+
+function mapMediaDeviceError(err: unknown, isVideo: boolean): Error {
+  const domName = (err as { name?: string })?.name || '';
+  if (domName === 'NotAllowedError' || domName === 'PermissionDeniedError') {
+    return new Error(
+      isNativeAndroid()
+        ? `Android ${isVideo ? 'camera and microphone' : 'microphone'} permission was denied. Allow access in Android Settings → Apps → ChatWave → Permissions.`
+        : `${isVideo ? 'Camera and microphone' : 'Microphone'} access was blocked by the browser.`
+    );
+  }
+  if (domName === 'NotFoundError' || domName === 'DevicesNotFoundError') {
+    return new Error(
+      isVideo ? 'No camera or microphone hardware was found.' : 'No microphone hardware was found.'
+    );
+  }
+  if (domName === 'NotReadableError' || domName === 'TrackStartError') {
+    return new Error('Camera or microphone is already in use by another application.');
+  }
+  return err instanceof Error ? err : new Error('Unable to access call media devices.');
 }
 
 export class WebRtcCallSession {
@@ -18,23 +39,33 @@ export class WebRtcCallSession {
   onConnectionStateChange?: (state: RTCPeerConnectionState) => void;
 
   async init(isVideo: boolean): Promise<MediaStream> {
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+      throw new Error(
+        'WebRTC media capture requires HTTPS or Capacitor secure WebView origin.'
+      );
+    }
+
     const iceConfig = await apiRequest<IceConfigResponse>('/api/calls/ice-servers');
     this.iceConfig = iceConfig;
 
-    this.localStream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-      },
-      video: isVideo
-        ? {
-            facingMode: this.facingMode,
-            width: { ideal: 1280 },
-            height: { ideal: 720 },
-          }
-        : false,
-    });
+    try {
+      this.localStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+        video: isVideo
+          ? {
+              facingMode: this.facingMode,
+              width: { ideal: 1280 },
+              height: { ideal: 720 },
+            }
+          : false,
+      });
+    } catch (err) {
+      throw mapMediaDeviceError(err, isVideo);
+    }
 
     this.peerConnection = new RTCPeerConnection({
       iceServers: iceConfig.iceServers,
@@ -47,7 +78,10 @@ export class WebRtcCallSession {
 
     this.peerConnection.ontrack = (event) => {
       for (const track of event.streams[0]?.getTracks() || [event.track]) {
-        this.remoteStream.addTrack(track);
+        const alreadyPresent = this.remoteStream.getTracks().some((t) => t.id === track.id);
+        if (!alreadyPresent) {
+          this.remoteStream.addTrack(track);
+        }
       }
       this.onRemoteStream?.(this.remoteStream);
     };
@@ -63,7 +97,11 @@ export class WebRtcCallSession {
       const state = this.peerConnection.connectionState;
       this.onConnectionStateChange?.(state);
       if (state === 'disconnected' || state === 'failed') {
-        this.peerConnection.restartIce();
+        try {
+          this.peerConnection.restartIce();
+        } catch {
+          // Ignore if peerConnection is closing
+        }
       }
     };
 
@@ -113,25 +151,29 @@ export class WebRtcCallSession {
     if (!this.localStream || !this.peerConnection) return null;
     this.facingMode = this.facingMode === 'user' ? 'environment' : 'user';
 
-    const newVideoStream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: this.facingMode },
-    });
-    const newTrack = newVideoStream.getVideoTracks()[0];
-    if (!newTrack) return this.localStream;
+    try {
+      const newVideoStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: this.facingMode },
+      });
+      const newTrack = newVideoStream.getVideoTracks()[0];
+      if (!newTrack) return this.localStream;
 
-    const sender = this.peerConnection
-      .getSenders()
-      .find((s) => s.track && s.track.kind === 'video');
-    if (sender) {
-      await sender.replaceTrack(newTrack);
+      const sender = this.peerConnection
+        .getSenders()
+        .find((s) => s.track && s.track.kind === 'video');
+      if (sender) {
+        await sender.replaceTrack(newTrack);
+      }
+
+      this.localStream.getVideoTracks().forEach((t) => {
+        t.stop();
+        this.localStream?.removeTrack(t);
+      });
+      this.localStream.addTrack(newTrack);
+      return this.localStream;
+    } catch (err) {
+      throw mapMediaDeviceError(err, true);
     }
-
-    this.localStream.getVideoTracks().forEach((t) => {
-      t.stop();
-      this.localStream?.removeTrack(t);
-    });
-    this.localStream.addTrack(newTrack);
-    return this.localStream;
   }
 
   cleanup(): void {

@@ -4,6 +4,10 @@ import type { Profile, ServiceConfigStatus, UserSettings } from '../../shared/ty
 import { apiRequest } from '../lib/api';
 import { isNativeAndroid } from '../lib/capacitor';
 import { ensureLocalDeviceKeys } from '../lib/e2ee';
+import {
+  registerNativePushNotifications,
+  unregisterNativePushNotifications,
+} from '../lib/nativePush';
 import { disconnectChatSocket } from '../lib/socket';
 import { isSupabaseClientConfigured, supabase } from '../lib/supabase';
 
@@ -61,6 +65,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         res.profile.id,
         isNativeAndroid() ? 'android' : 'web'
       ).catch(() => undefined);
+
+      // Register native Android FCM token when signed in on Capacitor Android
+      if (isNativeAndroid()) {
+        registerNativePushNotifications({ promptIfNeeded: true }).catch(() => undefined);
+      }
     } catch (err) {
       const msg =
         err instanceof Error
@@ -106,6 +115,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [refreshConfigStatus, refreshProfile]);
 
   const signOut = async () => {
+    await unregisterNativePushNotifications().catch(() => undefined);
     disconnectChatSocket();
     if (supabase) {
       await supabase.auth.signOut();

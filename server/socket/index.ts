@@ -1,6 +1,7 @@
 import type { Server as HttpServer } from 'node:http';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { Server as SocketIOServer, type Socket } from 'socket.io';
+import { createCorsOriginCallback } from '../config/cors.js';
 import { getSupabaseAdmin } from '../config/supabase.js';
 import { verifySupabaseToken } from '../middleware/auth.js';
 import {
@@ -41,7 +42,7 @@ export function attachSocketServer(
 ): SocketIOServer {
   const io = new SocketIOServer(httpServer, {
     cors: {
-      origin: options?.corsOrigins || true,
+      origin: createCorsOriginCallback(options?.corsOrigins),
       credentials: true,
     },
     transports: ['websocket', 'polling'],

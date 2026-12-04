@@ -1332,7 +1332,7 @@ export function ConversationPane({
               value={draft}
               onChange={(e) => handleTyping(e.target.value)}
               placeholder="Write an encrypted message..."
-              className="flex-1 h-11 px-4 rounded-xl bg-slate-100 dark:bg-slate-950 border border-transparent focus:border-emerald-600 text-sm focus:outline-none"
+              className="flex-1 min-w-0 h-11 px-3.5 sm:px-4 rounded-xl bg-slate-100 dark:bg-slate-950 border border-transparent focus:border-emerald-600 text-sm focus:outline-none"
             />
           )}
 
@@ -1389,7 +1389,7 @@ export function ConversationPane({
 
       {showSafetyModal && (
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-4">
+          <div className="w-full max-w-sm max-h-[90dvh] overflow-y-auto rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="font-display font-bold flex items-center gap-2">
                 <ShieldCheck className="w-5 h-5 text-emerald-600" />

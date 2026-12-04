@@ -3,6 +3,7 @@ import { ArrowRight, Lock, Phone, ShieldCheck, AlertCircle, Settings2 } from 'lu
 import { Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import {
+  getOAuthRedirectUrl,
   isSupabaseClientConfigured,
   isValidE164Phone,
   mapSupabasePhoneAuthError,
@@ -153,7 +154,7 @@ export function AuthScreen() {
       const { error: oauthErr } = await supabase.auth.signInWithOAuth({
         provider: 'google',
         options: {
-          redirectTo: window.location.origin,
+          redirectTo: getOAuthRedirectUrl(),
         },
       });
       if (oauthErr) {
@@ -166,8 +167,8 @@ export function AuthScreen() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
-      <header className="w-full max-w-7xl mx-auto px-6 py-4 flex items-center justify-between gap-8">
+    <div className="min-h-[100dvh] bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col pt-safe pb-safe">
+      <header className="w-full max-w-7xl mx-auto px-4 sm:px-6 py-4 flex items-center justify-between gap-4">
         <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
           <ChatWaveLogo size={34} />
           <span className="font-display text-xl font-bold tracking-tight">ChatWave</span>
@@ -181,7 +182,7 @@ export function AuthScreen() {
         </Link>
       </header>
 
-      <main className="flex-1 w-full max-w-6xl mx-auto px-6 py-8 grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
+      <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 py-6 sm:py-8 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-center">
         <section className="lg:col-span-6 space-y-6">
           <div className="space-y-4">
             <h1

@@ -151,8 +151,11 @@ profilesRouter.delete('/me', async (req: AuthenticatedRequest, res, next) => {
     const supabase = getSupabaseAdmin()!;
     const userId = req.user!.id;
 
-    // Soft-anonymize profile & deactivate Web Push subscriptions, then delete Auth user
-    await supabase.from('web_push_subscriptions').update({ is_active: false }).eq('user_id', userId);
+    // Soft-anonymize profile & deactivate Web Push + Native FCM device tokens, then delete Auth user
+    await Promise.all([
+      supabase.from('web_push_subscriptions').update({ is_active: false }).eq('user_id', userId),
+      supabase.from('device_push_tokens').update({ is_active: false }).eq('user_id', userId),
+    ]);
     await supabase
       .from('profiles')
       .update({

@@ -114,6 +114,54 @@ export function getRuntimeVapidConfig(): ResolvedVapidConfig {
   };
 }
 
+export interface ResolvedFcmConfig {
+  configured: boolean;
+  projectId: string | null;
+  clientEmail: string | null;
+  privateKey: string | null;
+}
+
+/**
+ * Resolves Firebase Cloud Messaging (FCM HTTP v1) credentials strictly on the server.
+ * Supports either FIREBASE_SERVICE_ACCOUNT_JSON or FCM_PROJECT_ID + FCM_CLIENT_EMAIL + FCM_PRIVATE_KEY.
+ * Returns configured: false cleanly when omitted so browser chat & Web Push continue unaffected.
+ */
+export function getRuntimeFcmConfig(): ResolvedFcmConfig {
+  const rawJson = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim();
+  if (rawJson) {
+    try {
+      const parsed = JSON.parse(rawJson) as {
+        project_id?: string;
+        client_email?: string;
+        private_key?: string;
+      };
+      const projectId = (parsed.project_id || '').trim();
+      const clientEmail = (parsed.client_email || '').trim();
+      const privateKey = (parsed.private_key || '').replace(/\\n/g, '\n').trim();
+      if (projectId && clientEmail && privateKey) {
+        return { configured: true, projectId, clientEmail, privateKey };
+      }
+    } catch {
+      // Ignore malformed JSON and fall through to individual env vars
+    }
+  }
+
+  const projectId = (process.env.FCM_PROJECT_ID || '').trim();
+  const clientEmail = (process.env.FCM_CLIENT_EMAIL || '').trim();
+  const privateKey = (process.env.FCM_PRIVATE_KEY || '').replace(/\\n/g, '\n').trim();
+
+  if (projectId && clientEmail && privateKey) {
+    return { configured: true, projectId, clientEmail, privateKey };
+  }
+
+  return {
+    configured: false,
+    projectId: null,
+    clientEmail: null,
+    privateKey: null,
+  };
+}
+
 export function resetDevVapidCacheForTests(): void {
   cachedDevVapidKeys = null;
 }
@@ -131,6 +179,11 @@ export function getServiceConfigStatus(): ServiceConfigStatus {
     optionalMissingEnvVars.push('VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VITE_VAPID_PUBLIC_KEY');
   }
 
+  const fcm = getRuntimeFcmConfig();
+  if (!fcm.configured) {
+    optionalMissingEnvVars.push('FIREBASE_SERVICE_ACCOUNT_JSON (or FCM_PROJECT_ID, FCM_CLIENT_EMAIL, FCM_PRIVATE_KEY)');
+  }
+
   const turnConfigured = Boolean(env.turnServerUrl && env.turnUsername && env.turnCredential);
   if (!turnConfigured) {
     optionalMissingEnvVars.push('TURN_SERVER_URL, TURN_USERNAME, TURN_CREDENTIAL');
@@ -145,6 +198,7 @@ export function getServiceConfigStatus(): ServiceConfigStatus {
     supabaseConfigured: Boolean(env.supabaseUrl && env.supabaseAnonKey),
     supabaseAdminConfigured: Boolean(env.supabaseUrl && env.supabaseServiceRoleKey),
     webPushConfigured: vapid.configured,
+    fcmConfigured: fcm.configured,
     vapidSource: vapid.source,
     turnConfigured,
     webrtcMode,

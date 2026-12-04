@@ -252,7 +252,7 @@ export function CallOverlay({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/95 text-white flex flex-col justify-between p-6">
+    <div className="fixed inset-0 z-50 bg-slate-950/95 text-white flex flex-col justify-between p-4 sm:p-6 pt-safe">
       <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
 
       <div className="flex items-center justify-between">
@@ -311,7 +311,7 @@ export function CallOverlay({
         )}
       </div>
 
-      <div className="flex items-center justify-center gap-4 pb-safe">
+      <div className="flex flex-wrap items-center justify-center gap-3 sm:gap-4 pb-safe">
         {call.direction === 'incoming' && status === 'ringing' ? (
           <>
             <button

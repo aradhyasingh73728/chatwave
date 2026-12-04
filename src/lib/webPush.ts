@@ -1,5 +1,6 @@
 import { apiRequest } from './api';
 import { isNativeAndroid } from './capacitor';
+import { registerNativePushNotifications } from './nativePush';
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
   const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
@@ -17,11 +18,7 @@ export async function subscribeBrowserWebPush(): Promise<{
   message: string;
 }> {
   if (isNativeAndroid()) {
-    return {
-      ok: false,
-      message:
-        'Native Android closed-app push requires an external push distributor (e.g. UnifiedPush/ntfy) because Firebase/FCM is excluded. Active foreground alerts still arrive via Supabase Realtime and Socket.IO.',
-    };
+    return registerNativePushNotifications({ promptIfNeeded: true });
   }
 
   if (!('Notification' in window) || !('serviceWorker' in navigator) || !('PushManager' in window)) {

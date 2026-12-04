@@ -37,15 +37,26 @@ export function SetupScreen() {
       icon: Server,
     },
     {
-      title: 'Web Push API (VAPID — Optional in Dev)',
+      title: 'Web Push API (VAPID — Browser)',
       badge: pushBadge,
       vars: 'VAPID_PUBLIC_KEY, VITE_VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_SUBJECT',
       detail:
         vapidSource === 'generated_dev'
           ? 'Optional in development: server automatically generated a genuine EC P-256 VAPID keypair in memory via web-push. Add persistent VAPID env vars before production deployment.'
           : vapidSource === 'env'
-            ? 'Persistent VAPID keys configured for background Service Worker push notifications (no Firebase).'
+            ? 'Persistent VAPID keys configured for background Service Worker push notifications.'
             : 'Background Web Push is disabled without breaking chat, groups, or Realtime notifications. Set VAPID keys to enable background browser push.',
+      icon: Bell,
+    },
+    {
+      title: 'Android Push Notifications (Capacitor FCM)',
+      badge: configStatus?.fcmConfigured
+        ? { label: 'FCM Configured', ok: true }
+        : { label: 'Optional (Not Set)', ok: false },
+      vars: 'FIREBASE_SERVICE_ACCOUNT_JSON (or FCM_PROJECT_ID, FCM_CLIENT_EMAIL, FCM_PRIVATE_KEY) + android/app/google-services.json',
+      detail: configStatus?.fcmConfigured
+        ? 'Server-side FCM HTTP v1 credentials are configured for native Android background push notifications.'
+        : 'Required only for killed/background Android APK push delivery. Add google-services.json in android/app/ and server FCM credentials in Render/Secrets.',
       icon: Bell,
     },
     {
@@ -62,15 +73,15 @@ export function SetupScreen() {
   ];
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 py-8 px-4 sm:px-8">
+    <div className="min-h-[100dvh] bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 py-6 px-4 sm:px-8 pt-safe pb-safe">
       <div className="max-w-4xl mx-auto space-y-6">
-        <div className="flex items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <ChatWaveLogo size={36} />
             <div>
               <h1 className="text-xl font-bold tracking-tight">Environment & Infrastructure Setup</h1>
               <p className="text-sm text-slate-500 dark:text-slate-400">
-                Supabase-only backend, optional dev services, and production readiness
+                Supabase-only backend, Web + Android APK readiness
               </p>
             </div>
           </div>
@@ -137,19 +148,19 @@ export function SetupScreen() {
           <h2 className="text-base font-semibold">Supabase Phone Auth, Secrets & Production Checklist</h2>
           <ol className="list-decimal list-inside space-y-2 text-sm text-slate-700 dark:text-slate-300">
             <li>
-              <strong>Enable Supabase Phone OTP (fixes "Unsupported phone provider"):</strong> In Supabase Dashboard open <strong>Authentication → Providers → Phone</strong>, turn <strong>Enable Phone provider</strong> ON, choose your SMS provider (<strong>Twilio</strong>, <strong>MessageBird</strong>, <strong>Vonage</strong>, or <strong>Textlocal</strong>), enter its Account SID / Auth Token / Sender number, and click <strong>Save</strong>. For development testing without SMS spend, add test phone + OTP pairs under <strong>Test Phone Numbers and OTPs</strong> on that same screen.
+              <strong>Enable Supabase Phone OTP (fixes "Unsupported phone provider"):</strong> In Supabase Dashboard open <strong>Authentication → Providers → Phone</strong>, turn <strong>Enable Phone provider</strong> ON, choose your SMS provider (<strong>Twilio</strong>, <strong>MessageBird</strong>, <strong>Vonage</strong>, or <strong>Textlocal</strong>), enter its Account SID / Auth Token / Sender number, and click <strong>Save</strong>.
             </li>
             <li>
               <strong>Required immediately in Secrets:</strong> Add <code className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">VITE_SUPABASE_URL</code>, <code className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">VITE_SUPABASE_ANON_KEY</code>, <code className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">SUPABASE_URL</code>, and <code className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">SUPABASE_SERVICE_ROLE_KEY</code>.
             </li>
             <li>
-              Apply the SQL migrations in <code className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">supabase/migrations/</code> in order: <code className="font-mono text-xs">001</code>, <code className="font-mono text-xs">002</code>, and <code className="font-mono text-xs">003_web_push_and_notifications.sql</code>.
+              Apply SQL migrations in <code className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">supabase/migrations/</code> in order: <code className="font-mono text-xs">001</code> → <code className="font-mono text-xs">002</code> → <code className="font-mono text-xs">003</code> → <code className="font-mono text-xs">004</code> → <code className="font-mono text-xs">005_push_device_tokens.sql</code>.
             </li>
             <li>
-              <strong>Optional in development / required before production:</strong> Add matching <code className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">VAPID_PUBLIC_KEY</code> + <code className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">VITE_VAPID_PUBLIC_KEY</code>, <code className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">VAPID_PRIVATE_KEY</code>, and a valid <code className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">mailto:</code> <code className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">VAPID_SUBJECT</code> for persistent Web Push.
+              <strong>Android Capacitor APK Backend URL:</strong> Set <code className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">VITE_API_BASE_URL=https://chatwave-n49p.onrender.com</code> before running <code className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">npm run android:sync</code> (native builds also default to Render automatically).
             </li>
             <li>
-              <strong>Required for production calling:</strong> Configure real <code className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">TURN_SERVER_URL</code>, <code className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">TURN_USERNAME</code>, and <code className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">TURN_CREDENTIAL</code> (STUN is used only for basic development testing).
+              <strong>Required for production calling:</strong> Configure real <code className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">TURN_SERVER_URL</code>, <code className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">TURN_USERNAME</code>, and <code className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">TURN_CREDENTIAL</code>.
             </li>
           </ol>
         </div>

@@ -1,46 +1,51 @@
-# ChatWave — Deployment & Android Build Guide (Supabase-Only)
+# ChatWave — Production Deployment & Android APK Guide
 
-## 1. Supabase Setup & Additive Migrations
-1. Use your existing Supabase project (do not wipe or recreate existing tables).
-2. Open **SQL Editor** and ensure migrations are applied in order:
+## 1. Supabase Setup & Ordered SQL Migrations
+1. Use your existing Supabase project (all migrations are non-destructive and idempotent).
+2. Open **SQL Editor** and run migrations in order:
    - `supabase/migrations/001_initial_schema.sql`
    - `supabase/migrations/002_rls_and_storage.sql`
-   - `supabase/migrations/003_web_push_and_notifications.sql` (adds `notifications`, `web_push_subscriptions`, and enables Supabase Realtime on `notifications`)
+   - `supabase/migrations/003_web_push_and_notifications.sql`
+   - `supabase/migrations/004_receipt_monotonic_and_fast_messaging.sql`
+   - `supabase/migrations/005_push_device_tokens.sql` (adds RLS-locked `device_push_tokens` for Android FCM)
 3. Under **Authentication -> Providers -> Phone**, enable Phone Auth and configure a supported SMS provider (Twilio, MessageBird, or Vonage).
-4. Set environment variables:
+4. Under **Authentication -> URL Configuration**:
+   - Add your production web URL (`https://chatwave-n49p.onrender.com`)
+   - Add the Android Capacitor OAuth deep link callback: `chatwave://auth-callback`
+5. Set environment variables on Render / server:
+   - `APP_URL=https://chatwave-n49p.onrender.com`
    - `VITE_SUPABASE_URL` & `SUPABASE_URL`
    - `VITE_SUPABASE_ANON_KEY` & `SUPABASE_ANON_KEY`
-   - `SUPABASE_SERVICE_ROLE_KEY` (server-only — never expose to client)
+   - `SUPABASE_SERVICE_ROLE_KEY` (server-only — never expose to client or bundle into APK)
 
-## 2. Browser Web Push Notifications (VAPID — No Firebase)
-During development (`NODE_ENV !== production`), the server automatically generates a genuine in-memory EC P-256 VAPID keypair via `web-push`, so no VAPID secrets are needed to test locally.
+## 2. Backend & Android CORS Architecture
+- Express REST and Socket.IO share a unified CORS allowlist (`server/config/cors.ts`) permitting:
+  - `https://chatwave-n49p.onrender.com` and `APP_URL`
+  - Capacitor Android/iOS WebView origins (`https://localhost`, `capacitor://localhost`, `ionic://localhost`, `http://localhost`)
+  - HTTPS `.run.app` preview URLs and optional `CORS_ALLOWED_ORIGINS`
+- Web builds use same-origin relative `/api/...` and `/` Socket.IO.
+- Native Capacitor Android builds automatically connect REST & Socket.IO to `VITE_API_BASE_URL` (defaulting to `https://chatwave-n49p.onrender.com`).
 
-Before deploying to production, generate persistent VAPID keys:
+## 3. Push Notifications (Browser Web Push + Android FCM)
+### Browser (VAPID Web Push)
+In development (`NODE_ENV !== production`), the server generates an in-memory EC P-256 VAPID keypair via `web-push`. For production browsers:
 ```bash
 npx web-push generate-vapid-keys
 ```
-Set in Secrets:
-- `VAPID_PUBLIC_KEY` (server-side)
-- `VITE_VAPID_PUBLIC_KEY` (must match `VAPID_PUBLIC_KEY`)
-- `VAPID_PRIVATE_KEY` (server-only — never expose to frontend)
-- `VAPID_SUBJECT="mailto:admin@chatwave.app"` (must be a valid `mailto:` email)
+Set `VAPID_PUBLIC_KEY`, `VITE_VAPID_PUBLIC_KEY` (same public key), `VAPID_PRIVATE_KEY` (server-only), and `VAPID_SUBJECT="mailto:admin@chatwave.app"`.
 
-If omitted in production, only background Web Push is disabled gracefully; chat, auth, groups, and in-app Realtime notifications continue working normally.
+### Android APK (Capacitor PushNotifications + FCM HTTP v1)
+1. Create a Firebase project with Android App ID `com.chatwave.app`.
+2. Download `google-services.json` and place it at `android/app/google-services.json` (do NOT commit secrets to public repos).
+   - `android/app/build.gradle` applies `com.google.gms.google-services` automatically only when `android/app/google-services.json` exists.
+3. Generate a Firebase Service Account key JSON and set on Render (server-only):
+   - `FIREBASE_SERVICE_ACCOUNT_JSON` (or `FCM_PROJECT_ID`, `FCM_CLIENT_EMAIL`, `FCM_PRIVATE_KEY`).
+4. Without `google-services.json` / FCM credentials, ChatWave gracefully continues using Supabase Realtime + Socket.IO while the app is open, without crashing.
 
-## 3. Android Push Notification Limitation Without Firebase
-- Android does not allow standard Web Push Service Workers to wake a killed native APK without an external push distributor.
-- **Foreground/Active**: Notifications work immediately via Supabase Realtime + Socket.IO.
-- **Closed-App Background Push Alternatives (No Firebase)**:
-  - Integrate **UnifiedPush** (e.g., `ntfy` self-hosted server + UnifiedPush Android library) in `android/`
-  - Or run a dedicated Android **Foreground Service** for persistent socket delivery.
-
-## 4. WebRTC TURN Server (Production Calling)
-Google STUN servers are enabled by default for basic development connectivity testing. Production calling behind symmetric NATs and mobile carrier networks requires a properly configured TURN server (e.g., Coturn, Cloudflare Calls, Metered, or Twilio Network Traversal):
-- `TURN_SERVER_URL`
-- `TURN_USERNAME`
-- `TURN_CREDENTIAL`
-
-Never generate or use fake TURN credentials. When TURN variables are absent, calls run in STUN-only test mode and display a clear notice.
+## 4. WebRTC Audio/Video Calling Limitations & TURN
+- Google STUN servers are configured for basic connectivity testing.
+- **Production Calling**: Mobile carrier networks and symmetric NATs require real TURN credentials (`TURN_SERVER_URL`, `TURN_USERNAME`, `TURN_CREDENTIAL`).
+- **Android Background/Screen-Lock Caveat**: WebView-based WebRTC calls work reliably while ChatWave is in the foreground (with `CAMERA` & `RECORD_AUDIO` granted). Full locked-screen VoIP ring/wake (`ConnectionService` / native Foreground Service) requires additional native Android VoIP service integration beyond standard WebView WebRTC.
 
 ## 5. Production Web + Backend Build
 ```bash
@@ -51,15 +56,25 @@ npm run build
 NODE_ENV=production npm start
 ```
 
-## 6. Android APK & Play Store AAB Build (Capacitor — No Firebase)
-Prerequisites: JDK 17+, Android Studio / Android SDK Platform 34+.
+## 6. Building & Signing the Android APK / AAB Locally
+Prerequisites on your local machine: **JDK 21**, **Android Studio** (or Android SDK command-line tools with Platform 35 / Build-Tools 35).
 
+1. Build the production frontend pointing to your Render backend and sync into `android/`:
 ```bash
-npm run build
+VITE_API_BASE_URL=https://chatwave-n49p.onrender.com npm run build
 npx cap sync android
+```
+2. Build a debug APK for USB/device testing:
+```bash
+cd android
+./gradlew assembleDebug
+# Output: android/app/build/outputs/apk/debug/app-debug.apk
+```
+3. Generate a release keystore (once) and build signed Release APK / Play Store AAB:
+```bash
+keytool -genkey -v -keystore chatwave-release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias chatwave
 cd android
 ./gradlew assembleRelease
-# Or for Play Store AAB:
 ./gradlew bundleRelease
+# Sign APK with apksigner / jarsigner + zipalign or configure signingConfigs in Android Studio
 ```
-Sign the release APK with your keystore (`keytool`, `jarsigner`, `zipalign`).

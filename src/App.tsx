@@ -37,7 +37,8 @@ import { StatusScreen } from './components/StatusScreen';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider, useTheme } from './context/ThemeContext';
 import { apiRequest } from './lib/api';
-import { initCapacitorLifecycle } from './lib/capacitor';
+import { initCapacitorLifecycle, initRootNativeAuthDeepLinks } from './lib/capacitor';
+import { setPushNotificationNavigationHandler } from './lib/nativePush';
 import { connectChatSocket } from './lib/socket';
 import { supabase } from './lib/supabase';
 
@@ -61,7 +62,7 @@ function JoinInviteHandler({ onJoined }: { onJoined: (convId: string) => void })
   }, [inviteCode, navigate, onJoined]);
 
   return (
-    <div className="min-h-screen flex items-center justify-center p-6 bg-slate-50 dark:bg-slate-950">
+    <div className="min-h-[100dvh] flex items-center justify-center p-6 bg-slate-50 dark:bg-slate-950 pt-safe pb-safe">
       <div className="max-w-sm w-full p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center space-y-3">
         <ChatWaveLogo size={40} />
         <h2 className="font-display font-bold text-lg">
@@ -196,8 +197,22 @@ function ChatWaveWorkspace() {
     loadWorkspaceData();
   }, [profile, loadWorkspaceData]);
 
-  // Capacitor Android lifecycle, hardware back button & network recovery
+  // Capacitor Android lifecycle, hardware back button, notification tap navigation & network recovery
   useEffect(() => {
+    setPushNotificationNavigationHandler((convId) => {
+      setSelectedConvId(convId);
+      navigate('/');
+    });
+
+    const handleOpenConv = (ev: Event) => {
+      const convId = (ev as CustomEvent<{ conversationId?: string }>).detail?.conversationId;
+      if (convId) {
+        setSelectedConvId(convId);
+        navigate('/');
+      }
+    };
+    window.addEventListener('chatwave:open-conversation', handleOpenConv);
+
     let cleanupFn: (() => void) | undefined;
     initCapacitorLifecycle({
       onBackButton: () => {
@@ -220,7 +235,11 @@ function ChatWaveWorkspace() {
     }).then((fn) => {
       cleanupFn = fn;
     });
-    return () => cleanupFn?.();
+    return () => {
+      setPushNotificationNavigationHandler(null);
+      window.removeEventListener('chatwave:open-conversation', handleOpenConv);
+      cleanupFn?.();
+    };
   }, [activeCall, selectedConvId, profile, loadWorkspaceData, navigate]);
 
   // Socket.IO connection, presence, typing, delivery acks, missed-message sync & WebRTC call offers
@@ -451,7 +470,7 @@ function ChatWaveWorkspace() {
 
   if (!profile) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 p-6">
+      <div className="min-h-[100dvh] flex items-center justify-center bg-slate-50 dark:bg-slate-950 p-6 pt-safe pb-safe">
         <div className="max-w-md w-full text-center space-y-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6">
           <div className="flex justify-center">
             <ChatWaveLogo size={42} />
@@ -530,7 +549,7 @@ function ChatWaveWorkspace() {
   ];
 
   return (
-    <div className="h-screen w-screen overflow-hidden flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+    <div className="h-[100dvh] w-full overflow-hidden flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 pt-safe">
       {!isOnlineNetwork && (
         <div className="bg-amber-600 text-white text-xs py-1.5 px-4 flex items-center justify-center gap-2 shrink-0">
           <WifiOff className="w-3.5 h-3.5" />
@@ -582,7 +601,7 @@ function ChatWaveWorkspace() {
         </aside>
 
         {/* Main Viewport */}
-        <main className="flex-1 flex overflow-hidden pb-16 lg:pb-0">
+        <main className={`flex-1 flex overflow-hidden min-w-0 ${selectedConv ? '' : 'pb-16 lg:pb-0'}`}>
           <Routes>
             <Route
               path="/"
@@ -726,10 +745,10 @@ function ChatWaveWorkspace() {
       {/* New Chat Picker */}
       {showNewChat && (
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4">
+          <div className="w-full max-w-sm max-h-[90dvh] overflow-y-auto rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="font-display font-bold">Start New Chat</h3>
-              <button onClick={() => setShowNewChat(false)} className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800">
+              <button onClick={() => setShowNewChat(false)} className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800">
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -783,12 +802,12 @@ function ChatWaveWorkspace() {
       {/* Starred Messages Modal */}
       {showStarred && (
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4">
+          <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="font-display font-bold flex items-center gap-2">
                 <Star className="w-4 h-4 text-amber-500 fill-amber-500" /> Starred Messages
               </h3>
-              <button onClick={() => setShowStarred(false)} className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800">
+              <button onClick={() => setShowStarred(false)} className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800">
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -828,9 +847,17 @@ function ChatWaveWorkspace() {
 function AppRouter() {
   const { session, loading } = useAuth();
 
+  useEffect(() => {
+    let cleanup: (() => void) | undefined;
+    initRootNativeAuthDeepLinks().then((fn) => {
+      cleanup = fn;
+    });
+    return () => cleanup?.();
+  }, []);
+
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950">
+      <div className="min-h-[100dvh] flex items-center justify-center bg-slate-50 dark:bg-slate-950">
         <ChatWaveLogo size={44} />
       </div>
     );

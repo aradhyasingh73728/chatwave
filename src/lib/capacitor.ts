@@ -1,12 +1,56 @@
 import { App as CapApp } from '@capacitor/app';
 import { Camera, CameraResultType, CameraSource } from '@capacitor/camera';
 import { Capacitor } from '@capacitor/core';
+import { Keyboard, KeyboardResize } from '@capacitor/keyboard';
 import { Network } from '@capacitor/network';
 import { SplashScreen } from '@capacitor/splash-screen';
 import { StatusBar, Style } from '@capacitor/status-bar';
+import { handleSupabaseDeepLinkUrl } from './supabase';
 
 export function isNativeAndroid(): boolean {
   return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
+}
+
+export function extractAppRouteFromDeepLink(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol === 'chatwave:') {
+      if (parsed.hostname === 'auth-callback') {
+        return null;
+      }
+      const hostPart = parsed.hostname ? `/${parsed.hostname}` : '';
+      return `${hostPart}${parsed.pathname}${parsed.search}`;
+    }
+    return `${parsed.pathname}${parsed.search}`;
+  } catch {
+    return null;
+  }
+}
+
+export async function initRootNativeAuthDeepLinks(): Promise<() => void> {
+  if (!Capacitor.isNativePlatform()) {
+    return () => undefined;
+  }
+
+  // Handle cold-start deep links (e.g., OAuth redirect reopening killed app)
+  CapApp.getLaunchUrl()
+    .then((launch) => {
+      if (launch?.url) {
+        void handleSupabaseDeepLinkUrl(launch.url);
+      }
+    })
+    .catch(() => undefined);
+
+  const listener = await CapApp.addListener('appUrlOpen', async (event) => {
+    const handledAuth = await handleSupabaseDeepLinkUrl(event.url);
+    if (handledAuth) {
+      return;
+    }
+  });
+
+  return () => {
+    listener.remove();
+  };
 }
 
 export async function initCapacitorLifecycle(callbacks: {
@@ -26,12 +70,26 @@ export async function initCapacitorLifecycle(callbacks: {
   }
 
   try {
+    await StatusBar.setOverlaysWebView({ overlay: false });
     await StatusBar.setStyle({ style: Style.Light });
     await StatusBar.setBackgroundColor({ color: '#059669' });
     await SplashScreen.hide();
   } catch {
     // Ignore on unsupported simulators
   }
+
+  try {
+    await Keyboard.setResizeMode({ mode: KeyboardResize.Body });
+  } catch {
+    // Ignore when unsupported
+  }
+
+  const keyShowListener = await Keyboard.addListener('keyboardDidShow', () => {
+    document.body.classList.add('keyboard-open');
+  });
+  const keyHideListener = await Keyboard.addListener('keyboardDidHide', () => {
+    document.body.classList.remove('keyboard-open');
+  });
 
   const backListener = await CapApp.addListener('backButton', ({ canGoBack }) => {
     const handled = callbacks.onBackButton();
@@ -44,12 +102,12 @@ export async function initCapacitorLifecycle(callbacks: {
     }
   });
 
-  const urlListener = await CapApp.addListener('appUrlOpen', (event) => {
-    try {
-      const parsed = new URL(event.url);
-      callbacks.onDeepLink(parsed.pathname + parsed.search);
-    } catch {
-      // Ignore malformed deep links
+  const urlListener = await CapApp.addListener('appUrlOpen', async (event) => {
+    const handledAuth = await handleSupabaseDeepLinkUrl(event.url);
+    if (handledAuth) return;
+    const path = extractAppRouteFromDeepLink(event.url);
+    if (path) {
+      callbacks.onDeepLink(path);
     }
   });
 
@@ -60,6 +118,8 @@ export async function initCapacitorLifecycle(callbacks: {
   });
 
   return () => {
+    keyShowListener.remove();
+    keyHideListener.remove();
     backListener.remove();
     urlListener.remove();
     netListener.remove();

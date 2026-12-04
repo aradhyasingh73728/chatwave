@@ -201,7 +201,7 @@ export function StatusScreen({
       {/* Create Status Modal */}
       {creating && (
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-4">
+          <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="font-display font-bold">New Status</h3>
               <button onClick={() => setCreating(false)} className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800">
@@ -303,7 +303,7 @@ export function StatusScreen({
       {/* Fullscreen Story Viewer */}
       {viewing && (
         <div
-          className="fixed inset-0 z-50 flex flex-col justify-between p-6 text-white"
+          className="fixed inset-0 z-50 flex flex-col justify-between p-4 sm:p-6 pt-safe pb-safe text-white"
           style={{ backgroundColor: viewing.type === 'text' ? viewing.background_color || '#059669' : '#09090b' }}
         >
           <div className="flex items-center justify-between">
