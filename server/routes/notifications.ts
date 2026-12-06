@@ -131,6 +131,36 @@ notificationsRouter.delete('/web-push/subscribe', async (req: AuthenticatedReque
   }
 });
 
+notificationsRouter.post('/web-push/test', async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const vapid = getRuntimeVapidConfig();
+    if (!vapid.configured) {
+      res.status(400).json({
+        ok: false,
+        message: 'Background Web Push is disabled because server VAPID keys are not configured.',
+      });
+      return;
+    }
+
+    const { sendPushNotification } = await import('../services/pushService.js');
+    const result = await sendPushNotification({
+      recipientUserIds: [req.user!.id],
+      category: 'message',
+      title: 'ChatWave',
+      body: 'Background push notifications are active on this device.',
+      timestamp: new Date().toISOString(),
+      data: { type: 'test_push' },
+    });
+
+    res.json({
+      ok: result.webPushSent > 0 || result.fcmPushSent > 0,
+      ...result,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 notificationsRouter.post('/device-push/register', async (req: AuthenticatedRequest, res, next) => {
   try {
     const parsed = devicePushRegisterSchema.parse(req.body);

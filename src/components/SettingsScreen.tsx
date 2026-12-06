@@ -69,7 +69,11 @@ import {
   type ChatWaveTheme,
   type ThemeCategory,
 } from '../lib/themes';
-import { subscribeBrowserWebPush } from '../lib/webPush';
+import {
+  isWebPushSupported,
+  sendTestWebPushNotification,
+  subscribeBrowserWebPush,
+} from '../lib/webPush';
 import { Avatar, ChatWaveLogo } from './BrandLogo';
 import { ConfirmDialog } from './ConfirmDialog';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -461,12 +465,26 @@ export function SettingsScreen({
     setSavingAppearance(false);
   };
 
+  const [testingPush, setTestingPush] = useState(false);
+
   const enableNotifications = async () => {
     try {
       const result = await subscribeBrowserWebPush();
       setStatusMsg(result.message);
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : 'Web Push setup failed.');
+    }
+  };
+
+  const handleTestBackgroundPush = async () => {
+    setTestingPush(true);
+    try {
+      const result = await sendTestWebPushNotification();
+      setStatusMsg(result.message);
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Test notification failed.');
+    } finally {
+      setTestingPush(false);
     }
   };
 
@@ -1520,9 +1538,13 @@ export function SettingsScreen({
                       ? configStatus?.fcmConfigured && nativeFirebaseBundled !== false
                         ? 'Background push notifications are active on this device.'
                         : 'Enable push notifications to receive message alerts when the app is closed.'
-                      : configStatus?.webPushConfigured
-                        ? 'Browser push notifications are ready for this device.'
-                        : 'In-app message alerts are active.'}
+                      : !configStatus?.webPushConfigured
+                        ? 'Server VAPID keys are missing in production; only in-app alerts are active.'
+                        : isWebPushSupported() && Notification.permission === 'granted'
+                          ? 'Background notifications are allowed. Messages alert you even when the app is closed.'
+                          : isWebPushSupported() && Notification.permission === 'denied'
+                            ? 'Notifications are blocked in your browser/app site settings. Allow Notifications to receive alerts when closed.'
+                            : 'Tap Enable Notifications to receive alerts when ChatWave is closed or your phone is locked.'}
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -1540,13 +1562,25 @@ export function SettingsScreen({
                     onClick={() => void enableNotifications()}
                     disabled={!isNativeAndroid() && Boolean(configStatus && !configStatus.webPushConfigured)}
                     style={{
-                      backgroundColor: 'var(--cw-accent-soft)',
-                      color: 'var(--cw-accent-text)',
+                      backgroundColor: 'var(--cw-accent)',
+                      color: 'var(--cw-on-accent)',
                     }}
-                    className="px-3 py-2 rounded-xl text-xs font-semibold disabled:opacity-50"
+                    className="px-3.5 py-2 rounded-xl text-xs font-semibold disabled:opacity-50"
                   >
-                    Register Push Device
+                    {!isNativeAndroid() && isWebPushSupported() && Notification.permission === 'granted'
+                      ? 'Sync Push Device'
+                      : 'Enable Notifications'}
                   </button>
+                  {!isNativeAndroid() && isWebPushSupported() && Notification.permission === 'granted' && (
+                    <button
+                      type="button"
+                      disabled={testingPush}
+                      onClick={() => void handleTestBackgroundPush()}
+                      className="px-3 py-2 rounded-xl border border-[var(--cw-border)] bg-[var(--cw-surface-2)] text-xs font-medium text-[var(--cw-text)] disabled:opacity-50"
+                    >
+                      {testingPush ? 'Sending...' : 'Test Notification'}
+                    </button>
+                  )}
                 </div>
               </div>
 

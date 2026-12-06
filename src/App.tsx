@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bell,
   CircleDot,
   MessageSquare,
   Moon,
@@ -55,6 +56,11 @@ import {
 import { applyPwaUpdate, subscribePwaUpdateState } from './lib/pwa';
 import { connectChatSocket, ensureChatSocketConnected } from './lib/socket';
 import { supabase } from './lib/supabase';
+import {
+  isWebPushSupported,
+  subscribeBrowserWebPush,
+  syncBrowserWebPushSilent,
+} from './lib/webPush';
 
 const EMPTY_TYPING_USERS: string[] = [];
 
@@ -100,7 +106,7 @@ function JoinInviteHandler({ onJoined }: { onJoined: (convId: string) => void })
 }
 
 function ChatWaveWorkspace() {
-  const { profile, settings, profileError, refreshProfile, signOut } = useAuth();
+  const { profile, settings, configStatus, profileError, refreshProfile, signOut } = useAuth();
   const { resolvedDark, toggleDark, syncFromServerSettings } = useTheme();
   const navigate = useNavigate();
 
@@ -117,6 +123,11 @@ function ChatWaveWorkspace() {
   const [isOnlineNetwork, setIsOnlineNetwork] = useState(navigator.onLine);
   const [photoViewer, setPhotoViewer] = useState<PhotoViewerPayload | null>(null);
   const [pwaNeedRefresh, setPwaNeedRefresh] = useState(false);
+  const [notifPermission, setNotifPermission] = useState<NotificationPermission | 'unsupported'>(() =>
+    isWebPushSupported() ? Notification.permission : 'unsupported'
+  );
+  const [enablingPush, setEnablingPush] = useState(false);
+  const [dismissedNotifPrompt, setDismissedNotifPrompt] = useState(false);
 
   const selectedConvIdRef = useRef<string | null>(selectedConvId);
   const activeCallRef = useRef<ActiveCallState | null>(activeCall);
@@ -357,8 +368,21 @@ function ChatWaveWorkspace() {
     let active = true;
     let attachedSocket: Awaited<ReturnType<typeof connectChatSocket>> = null;
 
+    const handleVisibilitySync = () => {
+      if (document.visibilityState === 'visible' && profileRef.current && !isNativeAndroid()) {
+        if (isWebPushSupported()) {
+          setNotifPermission(Notification.permission);
+          void syncBrowserWebPushSilent();
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilitySync);
+
     const onConnect = () => {
       if (!attachedSocket) return;
+      if (!isNativeAndroid()) {
+        void syncBrowserWebPushSilent();
+      }
       const lastSync = localStorage.getItem(`cw_last_sync:${profile.id}`) || undefined;
       attachedSocket.emit(
         'sync:missed',
@@ -535,21 +559,8 @@ function ChatWaveWorkspace() {
               table: 'notifications',
               filter: `user_id=eq.${profile.id}`,
             },
-            (payload) => {
-              const row = payload.new as { title?: string; body?: string; category?: string };
-              if (
-                !isNativeAndroid() &&
-                document.visibilityState === 'hidden' &&
-                'Notification' in window &&
-                Notification.permission === 'granted' &&
-                row.title
-              ) {
-                try {
-                  new Notification(row.title, { body: row.body || 'New update' });
-                } catch {
-                  // Ignore in WebView
-                }
-              }
+            () => {
+              // Background tray alerts are delivered via Service Worker Web Push / FCM
             }
           )
           .subscribe()
@@ -557,6 +568,7 @@ function ChatWaveWorkspace() {
 
     return () => {
       active = false;
+      document.removeEventListener('visibilitychange', handleVisibilitySync);
       if (attachedSocket) {
         attachedSocket.off('connect', onConnect);
         attachedSocket.off('presence:update', onPresenceUpdate);
@@ -734,6 +746,48 @@ function ChatWaveWorkspace() {
           </button>
         </div>
       )}
+
+      {!isNativeAndroid() &&
+        configStatus?.webPushConfigured !== false &&
+        notifPermission === 'default' &&
+        !dismissedNotifPrompt && (
+          <div className="bg-[var(--cw-accent-soft)] border-b border-[var(--cw-border)] text-[var(--cw-text)] text-xs py-2 px-3 sm:px-4 flex items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <Bell className="w-4 h-4 text-[var(--cw-accent)] shrink-0" />
+              <span className="truncate sm:whitespace-normal">
+                Turn on background notifications to get message alerts even when the app or screen is closed.
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                disabled={enablingPush}
+                onClick={async () => {
+                  setEnablingPush(true);
+                  try {
+                    await subscribeBrowserWebPush();
+                    if (isWebPushSupported()) {
+                      setNotifPermission(Notification.permission);
+                    }
+                  } finally {
+                    setEnablingPush(false);
+                  }
+                }}
+                className="px-3 py-1.5 rounded-lg bg-[var(--cw-accent)] hover:bg-[var(--cw-accent-hover)] text-[var(--cw-on-accent)] font-semibold transition-colors disabled:opacity-50"
+              >
+                {enablingPush ? 'Enabling...' : 'Enable'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setDismissedNotifPrompt(true)}
+                aria-label="Dismiss notification prompt"
+                className="p-1 rounded-lg hover:bg-[var(--cw-surface-hover)] text-[var(--cw-text-muted)]"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
 
       <div className="flex-1 flex overflow-hidden">
         {/* Desktop Navigation Rail */}

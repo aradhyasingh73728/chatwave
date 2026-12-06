@@ -236,6 +236,7 @@ export async function sendPushNotification(
       .eq('is_active', true);
 
     const staleWebIds: string[] = [];
+    const webPushTtlSeconds = payload.category === 'call' ? 60 : 28 * 24 * 3600;
     for (const sub of subs || []) {
       const notificationBody = resolveBodyForUser(sub.user_id as string);
       try {
@@ -251,13 +252,26 @@ export async function sendPushNotification(
             title: payload.title,
             body: notificationBody,
             category: payload.category,
+            timestamp: payload.timestamp,
             data: payload.data || {},
-          })
+          }),
+          {
+            TTL: webPushTtlSeconds,
+            urgency: 'high',
+          }
         );
         webPushSent += 1;
       } catch (err: unknown) {
         const statusCode = (err as { statusCode?: number })?.statusCode;
-        if (statusCode === 404 || statusCode === 410) {
+        const body = (err as { body?: string })?.body || '';
+        console.warn(`[ChatWave Push] Web Push delivery failed (status=${statusCode || 'unknown'}): ${body.slice(0, 120)}`);
+        if (
+          statusCode === 404 ||
+          statusCode === 410 ||
+          statusCode === 401 ||
+          statusCode === 403 ||
+          (statusCode === 400 && /vapid|expired|unsubscribed/i.test(body))
+        ) {
           staleWebIds.push(sub.id as string);
         }
       }

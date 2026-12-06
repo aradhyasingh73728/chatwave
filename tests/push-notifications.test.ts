@@ -485,4 +485,31 @@ test('Android Native Push Setup: manifest, icon, channels, cold-start tap recove
     'utf8'
   );
   assert.match(notifRouteTs, /\.neq\('token', parsed\.token\)/);
+  assert.match(notifRouteTs, /\/web-push\/test/);
+});
+
+test('Web Push Reliability: high urgency + TTL, VAPID key mismatch re-subscribe, and login auto-sync exist', () => {
+  const pushServiceTs = fs.readFileSync(
+    path.resolve(process.cwd(), 'server/services/pushService.ts'),
+    'utf8'
+  );
+  assert.match(pushServiceTs, /urgency:\s*'high'/);
+  assert.match(pushServiceTs, /TTL:\s*webPushTtlSeconds/);
+  assert.match(pushServiceTs, /statusCode === 401 \|\|[\s\S]*statusCode === 403/);
+
+  const webPushTs = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/lib/webPush.ts'),
+    'utf8'
+  );
+  assert.match(webPushTs, /syncBrowserWebPushSilent/);
+  assert.match(webPushTs, /subscriptionMatchesServerKey/);
+  assert.match(webPushTs, /subscription\.unsubscribe\(\)/);
+  assert.match(webPushTs, /unregisterBrowserWebPush/);
+
+  const authContextTs = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/context/AuthContext.tsx'),
+    'utf8'
+  );
+  assert.match(authContextTs, /syncBrowserWebPushSilent/);
+  assert.match(authContextTs, /unregisterBrowserWebPush/);
 });

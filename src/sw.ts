@@ -14,6 +14,7 @@ interface SWPushPayload {
   title?: string;
   body?: string;
   category?: string;
+  timestamp?: string | number;
   data?: SWNotificationData;
 }
 
@@ -181,12 +182,21 @@ sw.addEventListener('push', (event) => {
 
   const notificationData = payload.data || {};
   const tag = notificationData.conversationId || notificationData.callId || 'chatwave-notification';
+  const parsedTs =
+    typeof payload.timestamp === 'number'
+      ? payload.timestamp
+      : typeof payload.timestamp === 'string'
+        ? Date.parse(payload.timestamp)
+        : NaN;
+  const timestamp = Number.isFinite(parsedTs) ? parsedTs : Date.now();
 
   event.waitUntil(
     sw.registration.showNotification(payload.title || 'ChatWave', {
       body: payload.body || 'New activity',
       icon: '/icons/icon-192.png',
       badge: '/icons/icon-192.png',
+      vibrate: [200, 100, 200],
+      timestamp,
       tag,
       renotify: true,
       requireInteraction: payload.category === 'call',

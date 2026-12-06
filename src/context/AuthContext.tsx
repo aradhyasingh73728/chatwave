@@ -14,6 +14,7 @@ import {
   isSupabaseClientConfigured,
   supabase,
 } from '../lib/supabase';
+import { syncBrowserWebPushSilent, unregisterBrowserWebPush } from '../lib/webPush';
 
 interface AuthContextValue {
   session: Session | null;
@@ -74,9 +75,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         isNativeAndroid() ? 'android' : 'web'
       ).catch(() => undefined);
 
-      // Register native Android FCM token when signed in on Capacitor Android
+      // Register native Android FCM token when signed in on Capacitor Android,
+      // or silently sync Web Push subscription if notification permission is already granted
       if (isNativeAndroid()) {
         registerNativePushNotifications({ promptIfNeeded: true }).catch(() => undefined);
+      } else {
+        syncBrowserWebPushSilent().catch(() => undefined);
       }
     } catch (err) {
       const msg =
@@ -155,7 +159,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [refreshConfigStatus, refreshProfile]);
 
   const signOut = async () => {
-    await unregisterNativePushNotifications().catch(() => undefined);
+    await Promise.allSettled([
+      unregisterNativePushNotifications(),
+      unregisterBrowserWebPush(),
+    ]);
     disconnectChatSocket();
     if (supabase) {
       await supabase.auth.signOut();
