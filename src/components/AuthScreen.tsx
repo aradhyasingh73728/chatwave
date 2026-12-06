@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowRight, Phone, AlertCircle } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { COMMON_COUNTRY_CODES, normalizePhoneNumber } from '../../shared/phone';
 import { useAuth } from '../context/AuthContext';
 import {
-  isSupabaseClientConfigured,
   isValidE164Phone,
   mapSupabasePhoneAuthError,
   normalizeE164Phone,
@@ -12,7 +12,7 @@ import {
 import { ChatWaveLogo } from './BrandLogo';
 
 export function AuthScreen() {
-  const { refreshProfile } = useAuth();
+  const { refreshProfile, supabaseReady: contextSupabaseReady } = useAuth();
   const [step, setStep] = useState<'phone' | 'otp'>('phone');
   const [countryCode, setCountryCode] = useState('+91');
   const [phoneInput, setPhoneInput] = useState('');
@@ -23,7 +23,7 @@ export function AuthScreen() {
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
 
-  const supabaseReady = isSupabaseClientConfigured && Boolean(supabase);
+  const supabaseReady = contextSupabaseReady && Boolean(supabase);
 
   useEffect(() => {
     if (cooldownSeconds <= 0) return;
@@ -42,7 +42,9 @@ export function AuthScreen() {
 
   const sendOtpRequest = async (targetPhone: string) => {
     if (!supabaseReady || !supabase) {
-      setError('Verification service is temporarily unavailable. Please try again later.');
+      setError(
+        'Phone verification requires Supabase credentials (VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY) in Secrets.'
+      );
       return;
     }
 
@@ -160,11 +162,18 @@ export function AuthScreen() {
         </div>
 
         {error && (
-          <div className="p-3.5 rounded-xl bg-red-500/10 border border-red-500/30 text-red-600 dark:text-red-300 text-sm">
+          <div className="p-3.5 rounded-xl bg-red-500/10 border border-red-500/30 text-red-600 dark:text-red-300 text-sm space-y-2">
             <div className="flex items-start gap-2">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{error}</span>
             </div>
+            {!supabaseReady && (
+              <div className="pl-6">
+                <Link to="/setup" className="text-xs font-semibold underline hover:opacity-80">
+                  Check Setup Status
+                </Link>
+              </div>
+            )}
           </div>
         )}
 

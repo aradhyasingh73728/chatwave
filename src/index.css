@@ -46,12 +46,14 @@
     font-size: calc(16px * var(--cw-ui-scale));
     scroll-behavior: smooth;
     height: 100%;
+    overflow-x: hidden;
     color: var(--cw-text);
     background-color: var(--cw-bg);
   }
 
   body, #root {
     height: 100%;
+    overflow-x: hidden;
     overscroll-behavior-y: none;
     color: var(--cw-text);
     background-color: var(--cw-bg);

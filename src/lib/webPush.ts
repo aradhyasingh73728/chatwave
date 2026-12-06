@@ -1,6 +1,7 @@
 import { apiRequest } from './api';
 import { isNativeAndroid } from './capacitor';
 import { registerNativePushNotifications } from './nativePush';
+import { ensurePwaServiceWorkerRegistered } from './pwa';
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
   const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
@@ -54,7 +55,13 @@ export async function subscribeBrowserWebPush(): Promise<{
     };
   }
 
-  const registration = await navigator.serviceWorker.register('/sw.js');
+  const registration = await ensurePwaServiceWorkerRegistered();
+  if (!registration) {
+    return {
+      ok: false,
+      message: 'Service worker registration is not ready yet. Reload and try again.',
+    };
+  }
   await navigator.serviceWorker.ready;
 
   let subscription = await registration.pushManager.getSubscription();

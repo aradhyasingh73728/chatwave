@@ -9,15 +9,9 @@ export {
 const supabaseUrl = (import.meta.env?.VITE_SUPABASE_URL || '').trim();
 const supabaseAnonKey = (import.meta.env?.VITE_SUPABASE_ANON_KEY || '').trim();
 
-export const isSupabaseClientConfigured = Boolean(supabaseUrl && supabaseAnonKey);
+export let isSupabaseClientConfigured = Boolean(supabaseUrl && supabaseAnonKey);
 
-if (!isSupabaseClientConfigured) {
-  console.warn(
-    '[ChatWave Auth] Supabase browser client is not configured (missing VITE_SUPABASE_URL or VITE_SUPABASE_ANON_KEY).'
-  );
-}
-
-export const supabase: SupabaseClient | null = isSupabaseClientConfigured
+export let supabase: SupabaseClient | null = isSupabaseClientConfigured
   ? createClient(supabaseUrl, supabaseAnonKey, {
       auth: {
         persistSession: true,
@@ -26,6 +20,23 @@ export const supabase: SupabaseClient | null = isSupabaseClientConfigured
       },
     })
   : null;
+
+export function configureSupabaseClient(urlRaw: string, anonKeyRaw: string): boolean {
+  const url = urlRaw.trim();
+  const anonKey = anonKeyRaw.trim();
+  if (!url || !anonKey) return false;
+  if (supabase && isSupabaseClientConfigured) return true;
+
+  supabase = createClient(url, anonKey, {
+    auth: {
+      persistSession: true,
+      autoRefreshToken: true,
+      detectSessionInUrl: true,
+    },
+  });
+  isSupabaseClientConfigured = true;
+  return true;
+}
 
 export function getOAuthRedirectUrl(): string {
   if (Capacitor.isNativePlatform()) {

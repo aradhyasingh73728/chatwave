@@ -150,7 +150,7 @@ async function fetchConversationBundles(uniqueSortedIds: string[]): Promise<Devi
   return reqPromise;
 }
 
-const KEY_BUNDLE_FETCH_TIMEOUT_MS = 2200;
+const KEY_BUNDLE_FETCH_TIMEOUT_MS = 350;
 
 export function prefetchConversationBundles(participantUserIds: string[]): void {
   const uniqueSortedIds = Array.from(new Set(participantUserIds.filter(Boolean))).sort();

@@ -52,18 +52,37 @@ export async function apiRequest<T>(
 
   const executeFetch = async (token: string | null) => {
     const headers = new Headers(options.headers || {});
-    if (!(options.body instanceof FormData) && !headers.has('Content-Type')) {
+    const isFormData = options.body instanceof FormData;
+    if (!isFormData && !headers.has('Content-Type')) {
       headers.set('Content-Type', 'application/json');
     }
     if (token) {
       headers.set('Authorization', `Bearer ${token}`);
     }
+
+    const timeoutMs = isFormData ? 60_000 : 12_000;
+    const controller = new AbortController();
+    const externalSignal = options.signal;
+    const onExternalAbort = () => controller.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        controller.abort();
+      } else {
+        externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+      }
+    }
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+
     try {
       return await fetch(targetUrl, {
         ...options,
         headers,
+        signal: controller.signal,
       });
     } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError' && !externalSignal?.aborted) {
+        throw new ApiError(0, 'Request timed out. Retrying automatically when connection stabilizes.');
+      }
       const baseMsg = err instanceof Error ? err.message : 'Network request failed';
       if (err instanceof TypeError || /failed to fetch|networkerror|load failed/i.test(baseMsg)) {
         let originHint = window.location.origin;
@@ -80,6 +99,11 @@ export async function apiRequest<T>(
         );
       }
       throw err;
+    } finally {
+      clearTimeout(timer);
+      if (externalSignal) {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+      }
     }
   };
 

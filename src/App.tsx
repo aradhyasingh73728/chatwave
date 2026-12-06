@@ -4,6 +4,7 @@ import {
   MessageSquare,
   Moon,
   Phone,
+  RefreshCw,
   Settings,
   Star,
   Sun,
@@ -31,6 +32,7 @@ import { ContactsScreen } from './components/ContactsScreen';
 import { ConversationPane } from './components/ConversationPane';
 import { CreateGroupModal } from './components/GroupModals';
 import { ProfilePhotoViewer } from './components/ProfilePhotoViewer';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { SettingsScreen } from './components/SettingsScreen';
 import { SetupScreen } from './components/SetupScreen';
 import { StatusScreen } from './components/StatusScreen';
@@ -50,6 +52,7 @@ import {
   setPushNotificationNavigationHandler,
   syncNativePushRegistration,
 } from './lib/nativePush';
+import { applyPwaUpdate, subscribePwaUpdateState } from './lib/pwa';
 import { connectChatSocket, ensureChatSocketConnected } from './lib/socket';
 import { supabase } from './lib/supabase';
 
@@ -113,6 +116,7 @@ function ChatWaveWorkspace() {
   const [starredMsgs, setStarredMsgs] = useState<ChatMessage[]>([]);
   const [isOnlineNetwork, setIsOnlineNetwork] = useState(navigator.onLine);
   const [photoViewer, setPhotoViewer] = useState<PhotoViewerPayload | null>(null);
+  const [pwaNeedRefresh, setPwaNeedRefresh] = useState(false);
 
   const selectedConvIdRef = useRef<string | null>(selectedConvId);
   const activeCallRef = useRef<ActiveCallState | null>(activeCall);
@@ -239,7 +243,7 @@ function ChatWaveWorkspace() {
 
       const selfId = profileRef.current?.id;
       if (selfId) {
-        for (const conv of convRes.conversations.slice(0, 8)) {
+        for (const conv of convRes.conversations.slice(0, 25)) {
           if (conv.type === 'direct' && conv.peer?.id) {
             prefetchConversationBundles([selfId, conv.peer.id]);
           }
@@ -264,6 +268,35 @@ function ChatWaveWorkspace() {
     setPushNotificationNavigationHandler((convId) => {
       setSelectedConvId(convId);
       navigate('/');
+    });
+
+    // Cold-start web notification click (?conversationId=...)
+    const searchParams = new URLSearchParams(window.location.search);
+    const notifConvId = searchParams.get('conversationId');
+    if (notifConvId) {
+      setSelectedConvId(notifConvId);
+      searchParams.delete('conversationId');
+      const nextSearch = searchParams.toString();
+      window.history.replaceState(
+        {},
+        '',
+        `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}`
+      );
+    }
+
+    const handleSwMessage = (event: MessageEvent) => {
+      const data = event.data as { type?: string; conversationId?: string } | undefined;
+      if (data?.type === 'CHATWAVE_NOTIFICATION_CLICK' && data.conversationId) {
+        setSelectedConvId(data.conversationId);
+        navigate('/');
+      }
+    };
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    }
+
+    const unsubscribePwaUpdate = subscribePwaUpdateState((snap) => {
+      setPwaNeedRefresh(snap.needRefresh);
     });
 
     const handleOpenConv = (ev: Event) => {
@@ -310,6 +343,10 @@ function ChatWaveWorkspace() {
     });
     return () => {
       setPushNotificationNavigationHandler(null);
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+      }
+      unsubscribePwaUpdate();
       window.removeEventListener('chatwave:open-conversation', handleOpenConv);
       cleanupFn?.();
     };
@@ -676,6 +713,28 @@ function ChatWaveWorkspace() {
         </div>
       )}
 
+      {pwaNeedRefresh && (
+        <div className="bg-[var(--cw-accent)] text-[var(--cw-on-accent)] text-xs py-1.5 px-4 flex items-center justify-center gap-3 shrink-0">
+          <span>A new version of ChatWave is available.</span>
+          <button
+            type="button"
+            onClick={() => void applyPwaUpdate()}
+            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-white/20 hover:bg-white/30 font-semibold transition-colors"
+          >
+            <RefreshCw className="w-3 h-3" />
+            Update
+          </button>
+          <button
+            type="button"
+            onClick={() => setPwaNeedRefresh(false)}
+            aria-label="Dismiss update"
+            className="p-0.5 rounded hover:bg-white/20"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       <div className="flex-1 flex overflow-hidden">
         {/* Desktop Navigation Rail */}
         <aside className="hidden lg:flex flex-col items-center justify-between w-[72px] py-4 bg-[var(--cw-nav-bg)] border-r border-[var(--cw-border)] shrink-0">
@@ -706,6 +765,7 @@ function ChatWaveWorkspace() {
           </div>
 
           <div className="flex flex-col items-center gap-3">
+            <PWAInstallButton variant="icon" />
             <button
               type="button"
               onClick={toggleDark}

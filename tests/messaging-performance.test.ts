@@ -437,3 +437,22 @@ test('Client Messaging Pipeline: ConversationPane subscribes to socket readiness
   assert.match(paneSource, /flushPendingOfflineQueue/);
 });
 
+test('Instant Tick UI & Fast E2EE: MessageRow and ChatListPane never render Clock icon and cold E2EE fetch timeout stays fast', () => {
+  const rowSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/MessageRow.tsx'),
+    'utf8'
+  );
+  const listSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/ChatListPane.tsx'),
+    'utf8'
+  );
+  const e2eeSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/lib/e2ee.ts'),
+    'utf8'
+  );
+  assert.doesNotMatch(rowSource, /<Clock\b/);
+  assert.doesNotMatch(listSource, /<Clock\b/);
+  const match = e2eeSource.match(/KEY_BUNDLE_FETCH_TIMEOUT_MS\s*=\s*(\d+)/);
+  assert.ok(match && Number(match[1]) <= 500, 'KEY_BUNDLE_FETCH_TIMEOUT_MS should be <= 500ms');
+});
+

@@ -34,7 +34,7 @@ import type {
   WallpaperConfig,
 } from '../../shared/types';
 import { useTheme } from '../context/ThemeContext';
-import { apiRequest } from '../lib/api';
+import { ApiError, apiRequest } from '../lib/api';
 import { pickNativeCameraPhoto } from '../lib/capacitor';
 import {
   computeSafetyNumber,
@@ -362,6 +362,7 @@ export function ConversationPane({
     setActiveMenuMsgId(null);
     shouldScrollOnNextRenderRef.current = true;
     loadMessages({ silent: false, queryOverride: '' });
+    ensureChatSocketConnected();
     getChatSocket()?.emit('conversation:join', conversation.id);
 
     getParticipantUserIds(conversation.id)
@@ -551,6 +552,11 @@ export function ConversationPane({
 
     window.addEventListener('online', handleNetworkOnline);
     window.addEventListener('chatwave:sync-missed', handleSyncMissed);
+    const retryFlushTimer = setInterval(() => {
+      if (pendingOfflineQueueRef.current.size > 0) {
+        void flushPendingOfflineQueue();
+      }
+    }, 2500);
 
     const realtimeChannel = supabase
       ? supabase
@@ -625,6 +631,7 @@ export function ConversationPane({
       }
       window.removeEventListener('online', handleNetworkOnline);
       window.removeEventListener('chatwave:sync-missed', handleSyncMissed);
+      clearInterval(retryFlushTimer);
       if (realtimeChannel && supabase) {
         supabase.removeChannel(realtimeChannel);
       }
@@ -685,15 +692,32 @@ export function ConversationPane({
         try {
           const ackRes = await new Promise<{ ok?: boolean; message?: ChatMessage; error?: string }>(
             (resolve, reject) => {
-              const timeout = setTimeout(
-                () => reject(new Error('SOCKET_SEND_TIMEOUT')),
-                SOCKET_SEND_TIMEOUT_MS
-              );
+              let settled = false;
+              const cleanup = () => {
+                clearTimeout(timeout);
+                socket.off('disconnect', onDisconnect);
+              };
+              const onDisconnect = () => {
+                if (settled) return;
+                settled = true;
+                cleanup();
+                reject(new Error('SOCKET_SEND_TIMEOUT'));
+              };
+              const timeout = setTimeout(() => {
+                if (settled) return;
+                settled = true;
+                cleanup();
+                reject(new Error('SOCKET_SEND_TIMEOUT'));
+              }, SOCKET_SEND_TIMEOUT_MS);
+
+              socket.once('disconnect', onDisconnect);
               socket.emit(
                 'message:send',
                 { conversationId: convId, ...payload },
                 (res: { ok?: boolean; message?: ChatMessage; error?: string }) => {
-                  clearTimeout(timeout);
+                  if (settled) return;
+                  settled = true;
+                  cleanup();
                   resolve(res || {});
                 }
               );
@@ -704,6 +728,9 @@ export function ConversationPane({
             return ackRes.message;
           }
           if (ackRes.error) {
+            if (/expired|invalid|authentication|session/i.test(ackRes.error)) {
+              throw new Error('SOCKET_SEND_TIMEOUT');
+            }
             throw new Error(ackRes.error);
           }
         } catch (err) {
@@ -779,7 +806,10 @@ export function ConversationPane({
           onConversationUpdatedRef.current();
         }
       } catch (err) {
-        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        if (
+          (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+          (err instanceof ApiError && err.status === 0)
+        ) {
           pendingOfflineQueueRef.current.set(clientMsgId, job);
           return;
         }

@@ -3,7 +3,6 @@ import {
   AlertCircle,
   Check,
   CheckCheck,
-  Clock,
   Copy,
   Edit3,
   FileText,
@@ -48,10 +47,10 @@ function ReceiptTicks({ msg, currentUserId }: { msg: ChatMessage; currentUserId:
   if (!tickState) return null;
   if (tickState === 'sending') {
     return (
-      <Clock
-        className="w-3.5 h-3.5 opacity-80"
+      <Check
+        className="w-3.5 h-3.5"
         style={{ color: 'var(--cw-sent-meta)' }}
-        aria-label="Sending"
+        aria-label="Sent"
       />
     );
   }

@@ -72,6 +72,7 @@ import {
 import { subscribeBrowserWebPush } from '../lib/webPush';
 import { Avatar, ChatWaveLogo } from './BrandLogo';
 import { ConfirmDialog } from './ConfirmDialog';
+import { PWAInstallButton } from './PWAInstallButton';
 import { WallpaperStudio } from './WallpaperStudio';
 
 type SettingsSectionId =
@@ -575,18 +576,21 @@ export function SettingsScreen({
               Personalize ChatWave
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              toggleDark();
-              void updateSetting({ theme: resolvedDark ? 'light' : 'dark' }, true);
-            }}
-            title={resolvedDark ? 'Switch to light theme' : 'Switch to dark theme'}
-            className="min-h-[38px] px-3 rounded-xl border border-[var(--cw-border)] bg-[var(--cw-surface-2)] text-xs font-medium text-[var(--cw-text)] inline-flex items-center gap-1.5"
-          >
-            {resolvedDark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-            <span className="hidden sm:inline">{resolvedDark ? 'Light' : 'Dark'}</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <PWAInstallButton variant="icon" />
+            <button
+              type="button"
+              onClick={() => {
+                toggleDark();
+                void updateSetting({ theme: resolvedDark ? 'light' : 'dark' }, true);
+              }}
+              title={resolvedDark ? 'Switch to light theme' : 'Switch to dark theme'}
+              className="min-h-[38px] px-3 rounded-xl border border-[var(--cw-border)] bg-[var(--cw-surface-2)] text-xs font-medium text-[var(--cw-text)] inline-flex items-center gap-1.5"
+            >
+              {resolvedDark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+              <span className="hidden sm:inline">{resolvedDark ? 'Light' : 'Dark'}</span>
+            </button>
+          </div>
         </div>
 
         <nav className="flex lg:flex-col overflow-x-auto lg:overflow-y-auto p-2 gap-1 no-scrollbar">
@@ -1659,6 +1663,7 @@ export function SettingsScreen({
                 <p className="text-xs leading-relaxed text-[var(--cw-text-muted)]">
                   ChatWave combines fast private messaging, voice and video calling, custom themes, chat wallpapers, Devanagari-ready typography, and private contact naming.
                 </p>
+                <PWAInstallButton variant="card" showUnavailableNotice />
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"

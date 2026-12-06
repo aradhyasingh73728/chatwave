@@ -15,7 +15,7 @@ interface CachedSendContext {
   expiresAt: number;
 }
 
-const SEND_CONTEXT_TTL_MS = 10_000;
+const SEND_CONTEXT_TTL_MS = 120_000;
 const sendContextCacheByClient = new WeakMap<AdminSupabaseClient, Map<string, CachedSendContext>>();
 const pendingSideEffectsByConv = new Map<string, Set<Promise<unknown>>>();
 
@@ -422,12 +422,16 @@ export async function persistIncomingMessage(params: {
     receipts: initialReceipts,
   };
 
-  // Real-time Socket.IO delivery to recipients + sender's other devices
+  // Real-time Socket.IO delivery to recipients + sender's other devices (both conv room and personal user rooms)
   if (params.io) {
+    let target = params.io.to(`conv:${conversationId}`);
+    for (const uid of memberIds) {
+      target = target.to(`user:${uid}`);
+    }
     if (params.excludeSocketId) {
-      params.io.to(`conv:${conversationId}`).except(params.excludeSocketId).emit('message:new', fullMessage);
+      target.except(params.excludeSocketId).emit('message:new', fullMessage);
     } else {
-      params.io.to(`conv:${conversationId}`).emit('message:new', fullMessage);
+      target.emit('message:new', fullMessage);
     }
   }
 

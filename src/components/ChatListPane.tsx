@@ -4,7 +4,6 @@ import {
   Archive,
   Check,
   CheckCheck,
-  Clock,
   Eraser,
   MessageSquarePlus,
   MoreVertical,
@@ -21,6 +20,7 @@ import type { ConversationSummary } from '../../shared/types';
 import { apiRequest } from '../lib/api';
 import { Avatar } from './BrandLogo';
 import { ConfirmDialog } from './ConfirmDialog';
+import { PWAInstallButton } from './PWAInstallButton';
 
 export function ChatListPane({
   conversations,
@@ -139,6 +139,7 @@ export function ChatListPane({
             Chats
           </h1>
           <div className="flex items-center gap-1">
+            <PWAInstallButton variant="icon" />
             <button
               type="button"
               onClick={onOpenStarred}
@@ -315,9 +316,9 @@ export function ChatListPane({
                             const tick = computeMessageDeliveryState(conv.last_message, currentUserId);
                             if (tick === 'sending') {
                               return (
-                                <Clock
+                                <Check
                                   className="w-3.5 h-3.5 text-[var(--cw-text-muted)] shrink-0"
-                                  aria-label="Sending"
+                                  aria-label="Sent"
                                 />
                               );
                             }

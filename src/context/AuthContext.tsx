@@ -9,13 +9,18 @@ import {
   unregisterNativePushNotifications,
 } from '../lib/nativePush';
 import { disconnectChatSocket } from '../lib/socket';
-import { isSupabaseClientConfigured, supabase } from '../lib/supabase';
+import {
+  configureSupabaseClient,
+  isSupabaseClientConfigured,
+  supabase,
+} from '../lib/supabase';
 
 interface AuthContextValue {
   session: Session | null;
   profile: Profile | null;
   settings: UserSettings | null;
   loading: boolean;
+  supabaseReady: boolean;
   profileError: string | null;
   configStatus: ServiceConfigStatus | null;
   refreshProfile: () => Promise<void>;
@@ -31,6 +36,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [settings, setSettings] = useState<UserSettings | null>(null);
   const [profileError, setProfileError] = useState<string | null>(null);
   const [configStatus, setConfigStatus] = useState<ServiceConfigStatus | null>(null);
+  const [supabaseReady, setSupabaseReady] = useState<boolean>(
+    Boolean(isSupabaseClientConfigured && supabase)
+  );
   const [loading, setLoading] = useState<boolean>(true);
 
   const refreshConfigStatus = useCallback(async () => {
@@ -81,36 +89,68 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    refreshConfigStatus();
+    let active = true;
+    let unsubscribeAuth: (() => void) | null = null;
 
-    if (!isSupabaseClientConfigured || !supabase) {
-      setLoading(false);
-      return;
-    }
+    async function bootstrapAuth() {
+      await refreshConfigStatus();
 
-    supabase.auth.getSession().then(({ data }) => {
+      if (!supabase) {
+        try {
+          const pub = await apiRequest<{ supabaseUrl?: string; supabaseAnonKey?: string }>(
+            '/api/health/public-config',
+            {},
+            false
+          );
+          if (pub.supabaseUrl && pub.supabaseAnonKey) {
+            configureSupabaseClient(pub.supabaseUrl, pub.supabaseAnonKey);
+          }
+        } catch {
+          // Backend unreachable or unconfigured
+        }
+      }
+
+      if (!active) return;
+
+      const client = supabase;
+      if (!client) {
+        setSupabaseReady(false);
+        setLoading(false);
+        return;
+      }
+
+      setSupabaseReady(true);
+
+      const { data } = await client.auth.getSession();
+      if (!active) return;
+
       setSession(data.session);
       if (data.session) {
-        refreshProfile().finally(() => setLoading(false));
-      } else {
+        await refreshProfile();
+      }
+      if (active) {
         setLoading(false);
       }
-    });
 
-    const { data: sub } = supabase.auth.onAuthStateChange((_event, nextSession) => {
-      setSession(nextSession);
-      if (nextSession) {
-        refreshProfile();
-      } else {
-        setProfile(null);
-        setSettings(null);
-        setProfileError(null);
-        disconnectChatSocket();
-      }
-    });
+      const { data: sub } = client.auth.onAuthStateChange((_event, nextSession) => {
+        setSession(nextSession);
+        if (nextSession) {
+          refreshProfile();
+        } else {
+          setProfile(null);
+          setSettings(null);
+          setProfileError(null);
+          disconnectChatSocket();
+        }
+      });
+      unsubscribeAuth = () => sub.subscription.unsubscribe();
+    }
+
+    void bootstrapAuth();
 
     return () => {
-      sub.subscription.unsubscribe();
+      active = false;
+      unsubscribeAuth?.();
     };
   }, [refreshConfigStatus, refreshProfile]);
 
@@ -133,6 +173,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         profile,
         settings,
         loading,
+        supabaseReady,
         profileError,
         configStatus,
         refreshProfile,

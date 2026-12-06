@@ -68,8 +68,8 @@ export async function connectChatSocket(): Promise<Socket | null> {
     transports: ['websocket', 'polling'],
     reconnection: true,
     reconnectionAttempts: Infinity,
-    reconnectionDelay: 500,
-    reconnectionDelayMax: 5000,
+    reconnectionDelay: 250,
+    reconnectionDelayMax: 3000,
     timeout: 15000,
   });
 
@@ -93,7 +93,11 @@ export async function connectChatSocket(): Promise<Socket | null> {
 }
 
 export function ensureChatSocketConnected(): void {
-  if (socketInstance && !socketInstance.connected) {
+  if (!socketInstance) {
+    void connectChatSocket();
+    return;
+  }
+  if (!socketInstance.connected) {
     socketInstance.connect();
   }
 }
