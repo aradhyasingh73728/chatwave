@@ -765,7 +765,7 @@ function ChatWaveWorkspace() {
           </div>
 
           <div className="flex flex-col items-center gap-3">
-            <PWAInstallButton variant="icon" />
+            <PWAInstallButton variant="icon" showFallbackGuide />
             <button
               type="button"
               onClick={toggleDark}

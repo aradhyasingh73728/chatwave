@@ -10,6 +10,7 @@ import {
   supabase,
 } from '../lib/supabase';
 import { ChatWaveLogo } from './BrandLogo';
+import { PWAInstallButton } from './PWAInstallButton';
 
 export function AuthScreen() {
   const { refreshProfile, supabaseReady: contextSupabaseReady } = useAuth();
@@ -285,6 +286,10 @@ export function AuthScreen() {
             </div>
           </form>
         )}
+
+        <div className="pt-2 border-t border-[var(--cw-border)] flex justify-center">
+          <PWAInstallButton variant="button" showFallbackGuide />
+        </div>
       </div>
     </div>
   );

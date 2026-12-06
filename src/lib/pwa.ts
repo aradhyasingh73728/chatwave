@@ -6,10 +6,19 @@ export interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
 }
 
+declare global {
+  interface Window {
+    __cwDeferredInstallPrompt?: BeforeInstallPromptEvent | null;
+    __cwAppInstalled?: boolean;
+  }
+}
+
 export interface PwaInstallSnapshot {
   isInstallable: boolean;
   isInstalled: boolean;
   isIOS: boolean;
+  isAndroid: boolean;
+  isMobile: boolean;
   isNative: boolean;
 }
 
@@ -22,6 +31,8 @@ let initialized = false;
 let deferredPrompt: BeforeInstallPromptEvent | null = null;
 let isInstalledState = false;
 let isIOSState = false;
+let isAndroidState = false;
+let isMobileState = false;
 let swRegistration: ServiceWorkerRegistration | null = null;
 let swRegistrationPromise: Promise<ServiceWorkerRegistration | null> | null = null;
 let updateSWFn: ((reloadPage?: boolean) => Promise<void>) | null = null;
@@ -34,7 +45,8 @@ function detectStandaloneMode(): boolean {
   if (typeof window === 'undefined') return false;
   const standaloneMedia = window.matchMedia?.('(display-mode: standalone)')?.matches;
   const iosStandalone = (window.navigator as unknown as { standalone?: boolean }).standalone === true;
-  return Boolean(standaloneMedia || iosStandalone);
+  const twaReferrer = typeof document !== 'undefined' && document.referrer.startsWith('android-app://');
+  return Boolean(standaloneMedia || iosStandalone || twaReferrer || window.__cwAppInstalled);
 }
 
 function detectIOSDevice(): boolean {
@@ -43,11 +55,23 @@ function detectIOSDevice(): boolean {
   return /iphone|ipad|ipod/.test(ua) || (ua.includes('mac') && 'ontouchend' in document);
 }
 
+function detectAndroidDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /android/i.test(navigator.userAgent);
+}
+
+function detectMobileBrowser(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return detectIOSDevice() || detectAndroidDevice() || /mobile|tablet/i.test(navigator.userAgent);
+}
+
 export function getPwaInstallSnapshot(): PwaInstallSnapshot {
   return {
     isInstallable: Boolean(deferredPrompt) && !isInstalledState && !Capacitor.isNativePlatform(),
     isInstalled: isInstalledState,
     isIOS: isIOSState,
+    isAndroid: isAndroidState,
+    isMobile: isMobileState,
     isNative: Capacitor.isNativePlatform(),
   };
 }
@@ -93,8 +117,14 @@ export async function triggerPwaInstall(): Promise<'accepted' | 'dismissed' | 'u
   await promptEvent.prompt();
   const { outcome } = await promptEvent.userChoice;
   deferredPrompt = null;
+  if (typeof window !== 'undefined') {
+    window.__cwDeferredInstallPrompt = null;
+  }
   if (outcome === 'accepted') {
     isInstalledState = true;
+    if (typeof window !== 'undefined') {
+      window.__cwAppInstalled = true;
+    }
   }
   emitInstallState();
   return outcome;
@@ -111,6 +141,12 @@ export function initPwa(): void {
 
   isInstalledState = detectStandaloneMode();
   isIOSState = detectIOSDevice();
+  isAndroidState = detectAndroidDevice();
+  isMobileState = detectMobileBrowser();
+
+  if (window.__cwDeferredInstallPrompt) {
+    deferredPrompt = window.__cwDeferredInstallPrompt;
+  }
 
   // Do not register web Service Worker or web install prompt inside Capacitor native APK
   if (Capacitor.isNativePlatform()) {
@@ -123,6 +159,7 @@ export function initPwa(): void {
     isInstalledState = e.matches || detectStandaloneMode();
     if (isInstalledState) {
       deferredPrompt = null;
+      window.__cwDeferredInstallPrompt = null;
     }
     emitInstallState();
   });
@@ -130,12 +167,15 @@ export function initPwa(): void {
   window.addEventListener('beforeinstallprompt', (e) => {
     e.preventDefault();
     deferredPrompt = e as BeforeInstallPromptEvent;
+    window.__cwDeferredInstallPrompt = deferredPrompt;
     emitInstallState();
   });
 
   window.addEventListener('appinstalled', () => {
     isInstalledState = true;
     deferredPrompt = null;
+    window.__cwAppInstalled = true;
+    window.__cwDeferredInstallPrompt = null;
     emitInstallState();
   });
 

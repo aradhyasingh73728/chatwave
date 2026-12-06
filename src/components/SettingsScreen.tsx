@@ -577,7 +577,7 @@ export function SettingsScreen({
             </p>
           </div>
           <div className="flex items-center gap-2">
-            <PWAInstallButton variant="icon" />
+            <PWAInstallButton variant="icon" showFallbackGuide />
             <button
               type="button"
               onClick={() => {
@@ -636,10 +636,12 @@ export function SettingsScreen({
 
           {/* 1. Account & Profile */}
           {activeSection === 'account' && (
-            <form
-              onSubmit={saveProfile}
-              className="bg-[var(--cw-surface)] border border-[var(--cw-border)] rounded-2xl p-5 sm:p-6 space-y-5"
-            >
+            <div className="space-y-4">
+              <PWAInstallButton variant="card" showUnavailableNotice showFallbackGuide />
+              <form
+                onSubmit={saveProfile}
+                className="bg-[var(--cw-surface)] border border-[var(--cw-border)] rounded-2xl p-5 sm:p-6 space-y-5"
+              >
               <div className="flex flex-wrap items-center gap-4">
                 <Avatar
                   src={profile.avatar_url}
@@ -735,7 +737,8 @@ export function SettingsScreen({
               >
                 {saving ? 'Saving...' : 'Save Profile'}
               </button>
-            </form>
+              </form>
+            </div>
           )}
 
           {/* 2. Privacy & Security */}

@@ -49,9 +49,37 @@ test('PWA Manifest: manifest.webmanifest has required installability fields and 
   );
 });
 
-test('PWA Icons & HTML Head: public/icons folder exists, index.html references manifest & apple-touch-icon, and offline.html exists', () => {
+function readPngDimensions(filePath: string): { width: number; height: number } {
+  const buf = fs.readFileSync(filePath);
+  const pngMagic = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  assert.equal(buf.subarray(0, 8).equals(pngMagic), true, `${path.basename(filePath)} must be a valid PNG`);
+  assert.equal(buf.subarray(12, 16).toString('ascii'), 'IHDR', `${path.basename(filePath)} missing IHDR chunk`);
+  return {
+    width: buf.readUInt32BE(16),
+    height: buf.readUInt32BE(20),
+  };
+}
+
+test('PWA Icons & HTML Head: all 4 PNG icons have exact dimensions, index.html captures beforeinstallprompt, and offline.html exists', () => {
   assert.equal(fs.existsSync(path.resolve(ROOT, 'public/icons')), true);
   assert.equal(fs.existsSync(path.resolve(ROOT, 'public/offline.html')), true);
+
+  assert.deepEqual(readPngDimensions(path.resolve(ROOT, 'public/icons/icon-192.png')), {
+    width: 192,
+    height: 192,
+  });
+  assert.deepEqual(readPngDimensions(path.resolve(ROOT, 'public/icons/icon-512.png')), {
+    width: 512,
+    height: 512,
+  });
+  assert.deepEqual(readPngDimensions(path.resolve(ROOT, 'public/icons/icon-maskable-512.png')), {
+    width: 512,
+    height: 512,
+  });
+  assert.deepEqual(readPngDimensions(path.resolve(ROOT, 'public/icons/apple-touch-icon.png')), {
+    width: 180,
+    height: 180,
+  });
 
   const html = fs.readFileSync(path.resolve(ROOT, 'index.html'), 'utf8');
   assert.match(html, /rel="manifest"\s+href="\/manifest\.webmanifest"/);
@@ -59,6 +87,7 @@ test('PWA Icons & HTML Head: public/icons folder exists, index.html references m
   assert.match(html, /rel="icon"[^>]*href="\/icons\/icon-192\.png"/);
   assert.match(html, /name="apple-mobile-web-app-capable"\s+content="yes"/);
   assert.match(html, /name="mobile-web-app-capable"\s+content="yes"/);
+  assert.match(html, /beforeinstallprompt/);
 });
 
 test('Service Worker: unified src/sw.ts handles push, offline fallback, safe updates, and avoids duplicate registrations', () => {

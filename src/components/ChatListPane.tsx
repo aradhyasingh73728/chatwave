@@ -139,7 +139,7 @@ export function ChatListPane({
             Chats
           </h1>
           <div className="flex items-center gap-1">
-            <PWAInstallButton variant="icon" />
+            <PWAInstallButton variant="compact" showFallbackGuide />
             <button
               type="button"
               onClick={onOpenStarred}
