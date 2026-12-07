@@ -49,7 +49,7 @@ messagesRouter.get('/:conversationId', async (req: AuthenticatedRequest, res, ne
       `)
       .eq('conversation_id', conversationId)
       .order('created_at', { ascending: false })
-      .limit(limit);
+      .limit(limit + 1);
 
     const clearedBeforeAt = (membership as { cleared_before_at?: string | null }).cleared_before_at;
     if (clearedBeforeAt) {
@@ -65,13 +65,17 @@ messagesRouter.get('/:conversationId', async (req: AuthenticatedRequest, res, ne
     const { data: rows, error } = await query;
     if (error) throw new HttpError(500, error.message);
 
+    const fetchedRows = rows || [];
+    const hasMore = fetchedRows.length > limit;
+    const pagedRows = hasMore ? fetchedRows.slice(0, limit) : fetchedRows;
+
     const { data: starredRows } = await supabase
       .from('starred_messages')
       .select('message_id')
       .eq('user_id', userId);
     const starredSet = new Set((starredRows || []).map((r) => r.message_id as string));
 
-    const rawMessages = (rows || []).filter((m) => !hiddenSet.has(m.id as string));
+    const rawMessages = pagedRows.filter((m) => !hiddenSet.has(m.id as string));
     const senderIds = rawMessages.map((m) => m.sender_id as string);
     const privacyCtx = await loadViewerPrivacyContext(supabase, userId, senderIds);
 
@@ -85,7 +89,7 @@ messagesRouter.get('/:conversationId', async (req: AuthenticatedRequest, res, ne
       }))
       .reverse();
 
-    res.json({ messages: visibleMessages });
+    res.json({ messages: visibleMessages, hasMore });
   } catch (err) {
     next(err);
   }

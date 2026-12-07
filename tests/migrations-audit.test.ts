@@ -14,6 +14,7 @@ test('Migrations: ordered migration files exist with no destructive DROP TABLE /
     '004_receipt_monotonic_and_fast_messaging.sql',
     '005_push_device_tokens.sql',
     '006_contacts_chats_personalization.sql',
+    '007_performance_and_reliability.sql',
   ]);
 
   for (const file of files) {

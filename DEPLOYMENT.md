@@ -8,6 +8,8 @@
    - `supabase/migrations/003_web_push_and_notifications.sql`
    - `supabase/migrations/004_receipt_monotonic_and_fast_messaging.sql`
    - `supabase/migrations/005_push_device_tokens.sql` (adds RLS-locked `device_push_tokens` for Android FCM)
+   - `supabase/migrations/006_contacts_chats_personalization.sql` (contact persistence, chat clearing, custom wallpapers/themes)
+   - `supabase/migrations/007_performance_and_reliability.sql` (pagination/receipt/status indexes + realtime check)
 3. Under **Authentication -> Providers -> Phone**, enable Phone Auth and configure a supported SMS provider (Twilio, MessageBird, or Vonage).
 4. Under **Authentication -> URL Configuration**:
    - Add your production web URL (`https://chatwave-n49p.onrender.com`)
@@ -27,12 +29,14 @@
 - Native Capacitor Android builds automatically connect REST & Socket.IO to `VITE_API_BASE_URL` (defaulting to `https://chatwave-n49p.onrender.com`).
 
 ## 3. Push Notifications (Browser Web Push + Android FCM)
-### Browser (VAPID Web Push)
-In development (`NODE_ENV !== production`), the server generates an in-memory EC P-256 VAPID keypair via `web-push`. For production browsers:
+### Browser / Installed PWA (VAPID Web Push)
+In development (`NODE_ENV !== production`), if `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` are NOT set, the server generates an ephemeral in-memory EC P-256 VAPID keypair that resets on restart (causing closed-app browser push subscriptions to fail until re-synced). **Always set persistent VAPID keys** in `.env` / Render Secrets:
 ```bash
 npx web-push generate-vapid-keys
 ```
-Set `VAPID_PUBLIC_KEY`, `VITE_VAPID_PUBLIC_KEY` (same public key), `VAPID_PRIVATE_KEY` (server-only), and `VAPID_SUBJECT="mailto:admin@chatwave.app"`.
+Set `VAPID_PUBLIC_KEY`, `VITE_VAPID_PUBLIC_KEY` (exact same public key), `VAPID_PRIVATE_KEY` (server-only), and `VAPID_SUBJECT="mailto:admin@chatwave.app"`.
+
+> **PWA vs Native APK Limitation on Android**: Even with valid persistent VAPID keys, aggressive OEM Android battery optimization (Xiaomi MIUI, Vivo, Oppo, Realme) and Chrome background freezing can delay browser Web Push when the browser is swiped away or on Doze. For WhatsApp-level instant wake-up when closed/locked, install the **Capacitor Android APK** backed by high-priority **Firebase Cloud Messaging (FCM)**.
 
 ### Android APK (Capacitor PushNotifications + FCM HTTP v1)
 1. Create a Firebase project with Android App ID `com.chatwave.app`.

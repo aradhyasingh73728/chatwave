@@ -9,6 +9,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.webkit.WebSettings;
+import android.content.res.Configuration;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
@@ -18,9 +19,22 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(NativePushGuardPlugin.class);
         registerPlugin(AppIconPlugin.class);
         registerPlugin(ContactsImportPlugin.class);
+        registerPlugin(PipPlugin.class);
         super.onCreate(savedInstanceState);
         createDefaultNotificationChannels();
         configureWebViewForRealtimeMedia();
+    }
+
+    @Override
+    public void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        PipPlugin.tryEnterPipMode(this);
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(boolean isInPictureInPictureMode, Configuration newConfig) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig);
+        PipPlugin.notifyPipStateChanged(isInPictureInPictureMode);
     }
 
     private void createDefaultNotificationChannels() {

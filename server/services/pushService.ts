@@ -226,7 +226,29 @@ export async function sendPushNotification(
   const { error: insertErr } = await supabase.from('notifications').insert(notificationRows);
   const storedCount = insertErr ? 0 : notificationRows.length;
 
-  // 2. Browser Web Push (VAPID)
+async function sendWebPushWithRetry(
+  subscription: { endpoint: string; keys: { p256dh: string; auth: string } },
+  payloadJson: string,
+  options: { TTL: number; urgency: 'high' }
+): Promise<void> {
+  const maxAttempts = 3;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      await sendNotification(subscription, payloadJson, options);
+      return;
+    } catch (err: unknown) {
+      const statusCode = (err as { statusCode?: number })?.statusCode;
+      const isTransient =
+        !statusCode || statusCode === 429 || (statusCode >= 500 && statusCode < 600);
+      if (!isTransient || attempt === maxAttempts) {
+        throw err;
+      }
+      await new Promise((r) => setTimeout(r, attempt * 250));
+    }
+  }
+}
+
+  // 2. Browser Web Push (VAPID) — parallel dispatch with transient retries
   let webPushSent = 0;
   if (ensureWebPush()) {
     const { data: subs } = await supabase
@@ -237,45 +259,50 @@ export async function sendPushNotification(
 
     const staleWebIds: string[] = [];
     const webPushTtlSeconds = payload.category === 'call' ? 60 : 28 * 24 * 3600;
-    for (const sub of subs || []) {
-      const notificationBody = resolveBodyForUser(sub.user_id as string);
-      try {
-        await sendNotification(
-          {
-            endpoint: sub.endpoint as string,
-            keys: {
-              p256dh: sub.p256dh as string,
-              auth: sub.auth as string,
+
+    await Promise.allSettled(
+      (subs || []).map(async (sub) => {
+        const notificationBody = resolveBodyForUser(sub.user_id as string);
+        try {
+          await sendWebPushWithRetry(
+            {
+              endpoint: sub.endpoint as string,
+              keys: {
+                p256dh: sub.p256dh as string,
+                auth: sub.auth as string,
+              },
             },
-          },
-          JSON.stringify({
-            title: payload.title,
-            body: notificationBody,
-            category: payload.category,
-            timestamp: payload.timestamp,
-            data: payload.data || {},
-          }),
-          {
-            TTL: webPushTtlSeconds,
-            urgency: 'high',
+            JSON.stringify({
+              title: payload.title,
+              body: notificationBody,
+              category: payload.category,
+              timestamp: payload.timestamp,
+              data: payload.data || {},
+            }),
+            {
+              TTL: webPushTtlSeconds,
+              urgency: 'high',
+            }
+          );
+          webPushSent += 1;
+        } catch (err: unknown) {
+          const statusCode = (err as { statusCode?: number })?.statusCode;
+          const body = (err as { body?: string })?.body || '';
+          console.warn(
+            `[ChatWave Push] Web Push delivery failed (status=${statusCode || 'network'}, category=${payload.category}): ${body.slice(0, 120)}`
+          );
+          if (
+            statusCode === 404 ||
+            statusCode === 410 ||
+            statusCode === 401 ||
+            statusCode === 403 ||
+            (statusCode === 400 && /vapid|expired|unsubscribed/i.test(body))
+          ) {
+            staleWebIds.push(sub.id as string);
           }
-        );
-        webPushSent += 1;
-      } catch (err: unknown) {
-        const statusCode = (err as { statusCode?: number })?.statusCode;
-        const body = (err as { body?: string })?.body || '';
-        console.warn(`[ChatWave Push] Web Push delivery failed (status=${statusCode || 'unknown'}): ${body.slice(0, 120)}`);
-        if (
-          statusCode === 404 ||
-          statusCode === 410 ||
-          statusCode === 401 ||
-          statusCode === 403 ||
-          (statusCode === 400 && /vapid|expired|unsubscribed/i.test(body))
-        ) {
-          staleWebIds.push(sub.id as string);
         }
-      }
-    }
+      })
+    );
 
     if (staleWebIds.length > 0) {
       await supabase
@@ -333,17 +360,31 @@ export async function sendPushNotification(
           data: payload.data,
         });
 
-        try {
-          const batchRes = await multicastSender(multicastMessage);
-          fcmPushSent += batchRes.successCount;
+        for (let attempt = 1; attempt <= 2; attempt += 1) {
+          try {
+            const batchRes = await multicastSender(multicastMessage);
+            fcmPushSent += batchRes.successCount;
 
-          batchRes.responses.forEach((resp, idx) => {
-            if (!resp.success && isInvalidFcmTokenError(resp.error)) {
-              staleDeviceIds.push(chunk[idx].id);
+            batchRes.responses.forEach((resp, idx) => {
+              if (!resp.success && isInvalidFcmTokenError(resp.error)) {
+                staleDeviceIds.push(chunk[idx].id);
+              } else if (!resp.success && resp.error) {
+                console.warn(
+                  `[ChatWave Push] FCM item failed (code=${resp.error.code || 'unknown'}, category=${payload.category})`
+                );
+              }
+            });
+            break;
+          } catch (err) {
+            if (attempt === 2) {
+              console.warn(
+                `[ChatWave Push] FCM batch failed after retry (category=${payload.category}):`,
+                err instanceof Error ? err.message : 'unknown error'
+              );
+            } else {
+              await new Promise((r) => setTimeout(r, 250));
             }
-          });
-        } catch {
-          // Ignore transient FCM transport failures so chat persistence remains reliable
+          }
         }
       }
     }

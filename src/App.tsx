@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   CircleDot,
@@ -27,18 +27,15 @@ import type { ChatMessage, ContactItem, ConversationSummary, Profile, ReceiptSta
 import { AuthScreen } from './components/AuthScreen';
 import { Avatar, ChatWaveLogo } from './components/BrandLogo';
 import { CallOverlay, type ActiveCallState } from './components/CallOverlay';
-import { CallsScreen } from './components/CallsScreen';
 import { ChatListPane } from './components/ChatListPane';
-import { ContactsScreen } from './components/ContactsScreen';
 import { ConversationPane } from './components/ConversationPane';
 import { CreateGroupModal } from './components/GroupModals';
 import { ProfilePhotoViewer } from './components/ProfilePhotoViewer';
 import { PWAInstallButton } from './components/PWAInstallButton';
-import { SettingsScreen } from './components/SettingsScreen';
 import { SetupScreen } from './components/SetupScreen';
-import { StatusScreen } from './components/StatusScreen';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider, useTheme } from './context/ThemeContext';
+import { ToastProvider, useToast } from './context/ToastContext';
 import { apiRequest } from './lib/api';
 import {
   initCapacitorLifecycle,
@@ -46,6 +43,7 @@ import {
   isNativeAndroid,
 } from './lib/capacitor';
 import { prefetchConversationBundles } from './lib/e2ee';
+import { toFriendlyErrorMessage } from './lib/errorMessages';
 import {
   clearDeliveredNotificationsForConversation,
   initNativePushStartupListeners,
@@ -54,13 +52,27 @@ import {
   syncNativePushRegistration,
 } from './lib/nativePush';
 import { applyPwaUpdate, subscribePwaUpdateState } from './lib/pwa';
-import { connectChatSocket, ensureChatSocketConnected } from './lib/socket';
+import { connectChatSocket, ensureChatSocketConnected, getChatSocket } from './lib/socket';
 import { supabase } from './lib/supabase';
 import {
   isWebPushSupported,
   subscribeBrowserWebPush,
+  syncActiveConversationToServiceWorker,
   syncBrowserWebPushSilent,
 } from './lib/webPush';
+
+const StatusScreen = React.lazy(() =>
+  import('./components/StatusScreen').then((m) => ({ default: m.StatusScreen }))
+);
+const CallsScreen = React.lazy(() =>
+  import('./components/CallsScreen').then((m) => ({ default: m.CallsScreen }))
+);
+const ContactsScreen = React.lazy(() =>
+  import('./components/ContactsScreen').then((m) => ({ default: m.ContactsScreen }))
+);
+const SettingsScreen = React.lazy(() =>
+  import('./components/SettingsScreen').then((m) => ({ default: m.SettingsScreen }))
+);
 
 const EMPTY_TYPING_USERS: string[] = [];
 
@@ -88,7 +100,7 @@ function JoinInviteHandler({ onJoined }: { onJoined: (convId: string) => void })
         navigate('/', { replace: true });
       })
       .catch((err) => {
-        setError(err instanceof Error ? err.message : 'Unable to join group.');
+        setError(toFriendlyErrorMessage(err, 'Unable to join group.'));
       });
   }, [inviteCode, navigate, onJoined]);
 
@@ -108,6 +120,7 @@ function JoinInviteHandler({ onJoined }: { onJoined: (convId: string) => void })
 function ChatWaveWorkspace() {
   const { profile, settings, configStatus, profileError, refreshProfile, signOut } = useAuth();
   const { resolvedDark, toggleDark, syncFromServerSettings } = useTheme();
+  const { showError, showSuccess } = useToast();
   const navigate = useNavigate();
 
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
@@ -116,6 +129,7 @@ function ChatWaveWorkspace() {
   const [loadingConvs, setLoadingConvs] = useState(true);
   const [typingByConv, setTypingByConv] = useState<Record<string, string[]>>({});
   const [activeCall, setActiveCall] = useState<ActiveCallState | null>(null);
+  const [callMinimized, setCallMinimized] = useState(false);
   const [showNewChat, setShowNewChat] = useState(false);
   const [showNewGroup, setShowNewGroup] = useState(false);
   const [showStarred, setShowStarred] = useState(false);
@@ -147,6 +161,7 @@ function ChatWaveWorkspace() {
   useEffect(() => {
     selectedConvIdRef.current = selectedConvId;
     setActivePushConversationId(selectedConvId);
+    syncActiveConversationToServiceWorker(selectedConvId);
     if (selectedConvId) {
       void clearDeliveredNotificationsForConversation(selectedConvId);
     }
@@ -154,6 +169,9 @@ function ChatWaveWorkspace() {
 
   useEffect(() => {
     activeCallRef.current = activeCall;
+    if (!activeCall) {
+      setCallMinimized(false);
+    }
   }, [activeCall]);
 
   useEffect(() => {
@@ -260,10 +278,12 @@ function ChatWaveWorkspace() {
           }
         }
       }
+    } catch (err) {
+      showError(err, 'Unable to refresh chats right now.');
     } finally {
       setLoadingConvs(false);
     }
-  }, []);
+  }, [showError]);
 
   useEffect(() => {
     if (!profile) return;
@@ -281,7 +301,6 @@ function ChatWaveWorkspace() {
       navigate('/');
     });
 
-    // Cold-start web notification click (?conversationId=...)
     const searchParams = new URLSearchParams(window.location.search);
     const notifConvId = searchParams.get('conversationId');
     if (notifConvId) {
@@ -326,7 +345,10 @@ function ChatWaveWorkspace() {
           setPhotoViewer(null);
           return true;
         }
-        if (activeCallRef.current) return true;
+        if (activeCallRef.current) {
+          setCallMinimized(true);
+          return true;
+        }
         if (selectedConvIdRef.current) {
           setSelectedConvId(null);
           return true;
@@ -345,6 +367,7 @@ function ChatWaveWorkspace() {
           ensureChatSocketConnected();
           void syncNativePushRegistration();
         }
+        getChatSocket()?.emit('presence:visibility', isActive);
       },
       onDeepLink: (path) => {
         navigate(path);
@@ -369,7 +392,10 @@ function ChatWaveWorkspace() {
     let attachedSocket: Awaited<ReturnType<typeof connectChatSocket>> = null;
 
     const handleVisibilitySync = () => {
-      if (document.visibilityState === 'visible' && profileRef.current && !isNativeAndroid()) {
+      const visible = document.visibilityState === 'visible';
+      attachedSocket?.emit('presence:visibility', visible);
+      syncActiveConversationToServiceWorker(visible ? selectedConvIdRef.current : null);
+      if (visible && profileRef.current && !isNativeAndroid()) {
         if (isWebPushSupported()) {
           setNotifPermission(Notification.permission);
           void syncBrowserWebPushSilent();
@@ -380,6 +406,8 @@ function ChatWaveWorkspace() {
 
     const onConnect = () => {
       if (!attachedSocket) return;
+      attachedSocket.emit('presence:visibility', document.visibilityState === 'visible');
+      syncActiveConversationToServiceWorker(selectedConvIdRef.current);
       if (!isNativeAndroid()) {
         void syncBrowserWebPushSilent();
       }
@@ -518,6 +546,8 @@ function ChatWaveWorkspace() {
       callType: 'audio' | 'video' | 'group_audio' | 'group_video';
       sdp: RTCSessionDescriptionInit;
     }) => {
+      attachedSocket?.emit('call:ringing-ack', { callId: payload.callId });
+      setCallMinimized(false);
       setActiveCall({
         callId: payload.callId,
         direction: 'incoming',
@@ -616,26 +646,31 @@ function ChatWaveWorkspace() {
 
   const initiateCall = useCallback(
     async (peer: Profile, callType: 'audio' | 'video', conversationId?: string) => {
-      const res = await apiRequest<{ call: { id: string } }>('/api/calls', {
-        method: 'POST',
-        body: JSON.stringify({
-          conversation_id: conversationId || null,
-          callee_id: peer.id,
-          call_type: callType,
-        }),
-      });
-      setActiveCall({
-        callId: res.call.id,
-        direction: 'outgoing',
-        callType,
-        peerId: peer.id,
-        peerName: peer.display_name,
-        peerAvatar: peer.avatar_url,
-        conversationId: conversationId || null,
-        status: 'ringing',
-      });
+      try {
+        const res = await apiRequest<{ call: { id: string } }>('/api/calls', {
+          method: 'POST',
+          body: JSON.stringify({
+            conversation_id: conversationId || null,
+            callee_id: peer.id,
+            call_type: callType,
+          }),
+        });
+        setCallMinimized(false);
+        setActiveCall({
+          callId: res.call.id,
+          direction: 'outgoing',
+          callType,
+          peerId: peer.id,
+          peerName: peer.display_name,
+          peerAvatar: peer.avatar_url,
+          conversationId: conversationId || null,
+          status: 'ringing',
+        });
+      } catch (err) {
+        showError(err, 'Could not start call.');
+      }
     },
-    []
+    [showError]
   );
 
   const selectedConv = conversations.find((c) => c.id === selectedConvId) || null;
@@ -672,7 +707,9 @@ function ChatWaveWorkspace() {
             {profileError ? 'Unable to load your workspace' : 'Preparing your workspace...'}
           </p>
           {profileError && (
-            <p className="text-xs text-red-500 leading-relaxed">{profileError}</p>
+            <p className="text-xs text-red-500 leading-relaxed">
+              {toFriendlyErrorMessage(profileError, 'Unable to load your profile.')}
+            </p>
           )}
           <div className="flex items-center justify-center gap-4 pt-1">
             {profileError && (
@@ -698,14 +735,18 @@ function ChatWaveWorkspace() {
   }
 
   const startDirectChatWith = async (peerUserId: string) => {
-    const res = await apiRequest<{ conversation: { id: string } }>('/api/conversations/direct', {
-      method: 'POST',
-      body: JSON.stringify({ peer_user_id: peerUserId }),
-    });
-    await loadWorkspaceData();
-    setSelectedConvId(res.conversation.id);
-    setShowNewChat(false);
-    navigate('/');
+    try {
+      const res = await apiRequest<{ conversation: { id: string } }>('/api/conversations/direct', {
+        method: 'POST',
+        body: JSON.stringify({ peer_user_id: peerUserId }),
+      });
+      await loadWorkspaceData();
+      setSelectedConvId(res.conversation.id);
+      setShowNewChat(false);
+      navigate('/');
+    } catch (err) {
+      showError(err, 'Could not open conversation.');
+    }
   };
 
   const navItems = [
@@ -765,10 +806,17 @@ function ChatWaveWorkspace() {
                 onClick={async () => {
                   setEnablingPush(true);
                   try {
-                    await subscribeBrowserWebPush();
+                    const result = await subscribeBrowserWebPush();
                     if (isWebPushSupported()) {
                       setNotifPermission(Notification.permission);
                     }
+                    if (result.ok) {
+                      showSuccess(result.message);
+                    } else {
+                      showError(result.message);
+                    }
+                  } catch (err) {
+                    showError(err, 'Could not enable notifications.');
                   } finally {
                     setEnablingPush(false);
                   }
@@ -840,133 +888,145 @@ function ChatWaveWorkspace() {
 
         {/* Main Viewport */}
         <main className={`flex-1 flex overflow-hidden min-w-0 ${selectedConv ? '' : 'pb-16 lg:pb-0'}`}>
-          <Routes>
-            <Route
-              path="/"
-              element={
-                <div className="flex-1 flex h-full overflow-hidden">
-                  <div
-                    className={`${
-                      selectedConv ? 'hidden lg:block' : 'block'
-                    } w-full lg:w-[360px] shrink-0 h-full`}
-                  >
-                    <ChatListPane
-                      conversations={conversations}
-                      selectedId={selectedConvId}
-                      currentUserId={profile.id}
-                      typingUsersByConv={typingByConv}
-                      loading={loadingConvs}
-                      onSelect={(c) => setSelectedConvId(c.id)}
-                      onNewChat={() => setShowNewChat(true)}
-                      onNewGroup={() => setShowNewGroup(true)}
-                      onOpenStarred={async () => {
-                        const res = await apiRequest<{ starred: ChatMessage[] }>(
-                          '/api/messages/starred/all'
-                        );
-                        setStarredMsgs(res.starred);
-                        setShowStarred(true);
-                      }}
-                      onViewPhoto={(payload) => setPhotoViewer(payload)}
-                      onConversationChanged={loadWorkspaceData}
-                      onClearLocalSelection={(cid) => {
-                        if (selectedConvId === cid) setSelectedConvId(null);
-                      }}
-                    />
-                  </div>
-
-                  <div className={`${selectedConv ? 'flex' : 'hidden lg:flex'} flex-1 h-full min-w-0`}>
-                    {selectedConv ? (
-                      <ConversationPane
-                        conversation={selectedConv}
-                        allConversations={conversations}
-                        contacts={contacts}
-                        currentUser={profile}
-                        typingUserIds={typingByConv[selectedConv.id] || EMPTY_TYPING_USERS}
-                        onBackMobile={handleBackMobile}
-                        onStartCall={handleStartSelectedCall}
-                        onLocalMessageSent={handleLocalMessageSent}
-                        onLocalMessageConfirmed={handleLocalMessageConfirmed}
-                        onLocalConversationRead={clearConversationUnread}
-                        onConversationUpdated={loadWorkspaceData}
-                        onConversationDeleted={handleConversationDeleted}
+          <Suspense
+            fallback={
+              <div className="flex-1 flex items-center justify-center text-xs text-[var(--cw-text-muted)]">
+                Loading...
+              </div>
+            }
+          >
+            <Routes>
+              <Route
+                path="/"
+                element={
+                  <div className="flex-1 flex h-full overflow-hidden">
+                    <div
+                      className={`${
+                        selectedConv ? 'hidden lg:block' : 'block'
+                      } w-full lg:w-[360px] shrink-0 h-full`}
+                    >
+                      <ChatListPane
+                        conversations={conversations}
+                        selectedId={selectedConvId}
+                        currentUserId={profile.id}
+                        typingUsersByConv={typingByConv}
+                        loading={loadingConvs}
+                        onSelect={(c) => setSelectedConvId(c.id)}
+                        onNewChat={() => setShowNewChat(true)}
+                        onNewGroup={() => setShowNewGroup(true)}
+                        onOpenStarred={async () => {
+                          try {
+                            const res = await apiRequest<{ starred: ChatMessage[] }>(
+                              '/api/messages/starred/all'
+                            );
+                            setStarredMsgs(res.starred);
+                            setShowStarred(true);
+                          } catch (err) {
+                            showError(err, 'Could not load starred messages.');
+                          }
+                        }}
                         onViewPhoto={(payload) => setPhotoViewer(payload)}
+                        onConversationChanged={loadWorkspaceData}
+                        onClearLocalSelection={(cid) => {
+                          if (selectedConvId === cid) setSelectedConvId(null);
+                        }}
                       />
-                    ) : (
-                      <div className="flex-1 flex items-center justify-center chat-canvas-bg p-8">
-                        <div className="max-w-sm text-center space-y-3">
-                          <div className="flex justify-center">
-                            <ChatWaveLogo size={52} />
+                    </div>
+
+                    <div className={`${selectedConv ? 'flex' : 'hidden lg:flex'} flex-1 h-full min-w-0`}>
+                      {selectedConv ? (
+                        <ConversationPane
+                          conversation={selectedConv}
+                          allConversations={conversations}
+                          contacts={contacts}
+                          currentUser={profile}
+                          typingUserIds={typingByConv[selectedConv.id] || EMPTY_TYPING_USERS}
+                          onBackMobile={handleBackMobile}
+                          onStartCall={handleStartSelectedCall}
+                          onLocalMessageSent={handleLocalMessageSent}
+                          onLocalMessageConfirmed={handleLocalMessageConfirmed}
+                          onLocalConversationRead={clearConversationUnread}
+                          onConversationUpdated={loadWorkspaceData}
+                          onConversationDeleted={handleConversationDeleted}
+                          onViewPhoto={(payload) => setPhotoViewer(payload)}
+                        />
+                      ) : (
+                        <div className="flex-1 flex items-center justify-center chat-canvas-bg p-8">
+                          <div className="max-w-sm text-center space-y-3">
+                            <div className="flex justify-center">
+                              <ChatWaveLogo size={52} />
+                            </div>
+                            <h2 className="font-display text-2xl font-bold text-[var(--cw-text)]">
+                              ChatWave
+                            </h2>
+                            <p className="text-sm text-[var(--cw-text-muted)]">
+                              Select a conversation from the left or start a new chat.
+                            </p>
                           </div>
-                          <h2 className="font-display text-2xl font-bold text-[var(--cw-text)]">
-                            ChatWave
-                          </h2>
-                          <p className="text-sm text-[var(--cw-text-muted)]">
-                            Select a conversation from the left or start a new chat.
-                          </p>
                         </div>
-                      </div>
-                    )}
+                      )}
+                    </div>
                   </div>
-                </div>
-              }
-            />
-            <Route
-              path="/status"
-              element={
-                <StatusScreen
-                  currentUser={profile}
-                  contacts={contacts}
-                  onReplyToUser={(uid) => void startDirectChatWith(uid)}
-                  onViewPhoto={(payload) => setPhotoViewer(payload)}
-                />
-              }
-            />
-            <Route
-              path="/calls"
-              element={
-                <CallsScreen
-                  currentUser={profile}
-                  onStartCallWithPeer={(peer, callType) => void initiateCall(peer, callType)}
-                  onViewPhoto={(payload) => setPhotoViewer(payload)}
-                />
-              }
-            />
-            <Route
-              path="/contacts"
-              element={
-                <ContactsScreen
-                  contacts={contacts}
-                  onRefreshContacts={loadWorkspaceData}
-                  onStartChat={(uid) => void startDirectChatWith(uid)}
-                  onStartCallWithPeer={(peer, callType) => void initiateCall(peer, callType)}
-                  onViewPhoto={(payload) => setPhotoViewer(payload)}
-                />
-              }
-            />
-            <Route
-              path="/settings"
-              element={
-                <SettingsScreen
-                  contacts={contacts}
-                  conversations={conversations}
-                  onWorkspaceChanged={loadWorkspaceData}
-                  onViewPhoto={(payload) => setPhotoViewer(payload)}
-                />
-              }
-            />
-            <Route
-              path="/join/:inviteCode"
-              element={
-                <JoinInviteHandler
-                  onJoined={async (convId) => {
-                    await loadWorkspaceData();
-                    setSelectedConvId(convId);
-                  }}
-                />
-              }
-            />
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Routes>
+                }
+              />
+              <Route
+                path="/status"
+                element={
+                  <StatusScreen
+                    currentUser={profile}
+                    contacts={contacts}
+                    onReplyToUser={(uid) => void startDirectChatWith(uid)}
+                    onViewPhoto={(payload) => setPhotoViewer(payload)}
+                  />
+                }
+              />
+              <Route
+                path="/calls"
+                element={
+                  <CallsScreen
+                    currentUser={profile}
+                    onStartCallWithPeer={(peer, callType) => void initiateCall(peer, callType)}
+                    onViewPhoto={(payload) => setPhotoViewer(payload)}
+                  />
+                }
+              />
+              <Route
+                path="/contacts"
+                element={
+                  <ContactsScreen
+                    contacts={contacts}
+                    onRefreshContacts={loadWorkspaceData}
+                    onStartChat={(uid) => void startDirectChatWith(uid)}
+                    onStartCallWithPeer={(peer, callType) => void initiateCall(peer, callType)}
+                    onViewPhoto={(payload) => setPhotoViewer(payload)}
+                  />
+                }
+              />
+              <Route
+                path="/settings"
+                element={
+                  <SettingsScreen
+                    contacts={contacts}
+                    conversations={conversations}
+                    onWorkspaceChanged={loadWorkspaceData}
+                    onViewPhoto={(payload) => setPhotoViewer(payload)}
+                  />
+                }
+              />
+              <Route
+                path="/join/:inviteCode"
+                element={
+                  <JoinInviteHandler
+                    onJoined={async (convId) => {
+                      await loadWorkspaceData();
+                      setSelectedConvId(convId);
+                    }}
+                  />
+                }
+              />
+              <Route path="*" element={<Navigate to="/" replace />} />
+            </Routes>
+          </Suspense>
         </main>
       </div>
 
@@ -1106,12 +1166,18 @@ function ChatWaveWorkspace() {
         </div>
       )}
 
-      {/* Active WebRTC Call Overlay */}
+      {/* Active WebRTC Call Overlay (persists across route changes when minimized) */}
       {activeCall && (
         <CallOverlay
           call={activeCall}
           currentUser={profile}
-          onClose={() => setActiveCall(null)}
+          minimized={callMinimized}
+          onMinimize={() => setCallMinimized(true)}
+          onExpand={() => setCallMinimized(false)}
+          onClose={() => {
+            setCallMinimized(false);
+            setActiveCall(null);
+          }}
         />
       )}
 
@@ -1167,11 +1233,13 @@ function AppRouter() {
 export default function App() {
   return (
     <ThemeProvider>
-      <AuthProvider>
-        <BrowserRouter>
-          <AppRouter />
-        </BrowserRouter>
-      </AuthProvider>
+      <ToastProvider>
+        <AuthProvider>
+          <BrowserRouter>
+            <AppRouter />
+          </BrowserRouter>
+        </AuthProvider>
+      </ToastProvider>
     </ThemeProvider>
   );
 }

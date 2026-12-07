@@ -220,3 +220,22 @@ export async function sendTestWebPushNotification(): Promise<{
       : res.message || 'Push server could not deliver to this browser subscription yet.',
   };
 }
+
+export function syncActiveConversationToServiceWorker(conversationId: string | null): void {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator) || isNativeAndroid()) {
+    return;
+  }
+  const msg = {
+    type: 'CHATWAVE_ACTIVE_CONVERSATION',
+    conversationId: conversationId || null,
+  };
+  if (navigator.serviceWorker.controller) {
+    navigator.serviceWorker.controller.postMessage(msg);
+  } else {
+    navigator.serviceWorker.ready
+      .then((reg) => {
+        reg.active?.postMessage(msg);
+      })
+      .catch(() => undefined);
+  }
+}

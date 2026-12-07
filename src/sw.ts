@@ -20,6 +20,8 @@ interface SWPushPayload {
 
 interface SWWindowClient {
   url: string;
+  focused?: boolean;
+  visibilityState?: DocumentVisibilityState;
   focus: () => Promise<SWWindowClient>;
   navigate?: (url: string) => Promise<SWWindowClient | null>;
   postMessage: (message: unknown) => void;
@@ -41,7 +43,7 @@ interface SWNotificationEvent extends SWExtendableEvent {
 }
 
 interface SWExtendableMessageEvent extends SWExtendableEvent {
-  data?: { type?: string } | null;
+  data?: { type?: string; conversationId?: string | null } | null;
 }
 
 interface ChatWaveSWScope {
@@ -63,6 +65,7 @@ interface ChatWaveSWScope {
 }
 
 const sw = self as unknown as ChatWaveSWScope;
+let activeConversationIdInUi: string | null = null;
 
 cleanupOutdatedCaches();
 precacheAndRoute((self as unknown as ChatWaveSWScope).__WB_MANIFEST);
@@ -71,10 +74,17 @@ sw.addEventListener('activate', (event) => {
   event.waitUntil(sw.clients.claim());
 });
 
-// Safe app update trigger from UI banner
+// Safe app update trigger and active conversation sync from UI
 sw.addEventListener('message', (event) => {
   if (event.data?.type === 'SKIP_WAITING') {
     event.waitUntil(sw.skipWaiting());
+    return;
+  }
+  if (event.data?.type === 'CHATWAVE_ACTIVE_CONVERSATION') {
+    activeConversationIdInUi =
+      typeof event.data.conversationId === 'string' && event.data.conversationId.trim()
+        ? event.data.conversationId.trim()
+        : null;
   }
 });
 
@@ -181,7 +191,17 @@ sw.addEventListener('push', (event) => {
   }
 
   const notificationData = payload.data || {};
-  const tag = notificationData.conversationId || notificationData.callId || 'chatwave-notification';
+  const conversationId =
+    typeof notificationData.conversationId === 'string'
+      ? notificationData.conversationId.trim()
+      : '';
+  const isTestPush = notificationData.type === 'test_push';
+  const isCall = payload.category === 'call';
+  const tag = isCall && notificationData.callId
+    ? `chatwave-call-${String(notificationData.callId)}`
+    : conversationId
+      ? `chatwave-conv-${conversationId}`
+      : 'chatwave-notification';
   const parsedTs =
     typeof payload.timestamp === 'number'
       ? payload.timestamp
@@ -191,17 +211,43 @@ sw.addEventListener('push', (event) => {
   const timestamp = Number.isFinite(parsedTs) ? parsedTs : Date.now();
 
   event.waitUntil(
-    sw.registration.showNotification(payload.title || 'ChatWave', {
-      body: payload.body || 'New activity',
-      icon: '/icons/icon-192.png',
-      badge: '/icons/icon-192.png',
-      vibrate: [200, 100, 200],
-      timestamp,
-      tag,
-      renotify: true,
-      requireInteraction: payload.category === 'call',
-      data: notificationData,
-    } as NotificationOptions)
+    (async () => {
+      const clients = await sw.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      const hasFocusedActiveConv =
+        !isTestPush &&
+        !isCall &&
+        Boolean(conversationId) &&
+        activeConversationIdInUi === conversationId &&
+        clients.some((c) => c.visibilityState === 'visible' && c.focused !== false);
+
+      for (const client of clients) {
+        try {
+          client.postMessage({
+            type: 'CHATWAVE_PUSH_RECEIVED',
+            category: payload.category,
+            data: notificationData,
+          });
+        } catch {
+          // Ignore unreachable window client
+        }
+      }
+
+      if (hasFocusedActiveConv) {
+        return;
+      }
+
+      await sw.registration.showNotification(payload.title || 'ChatWave', {
+        body: payload.body || 'New activity',
+        icon: '/icons/icon-192.png',
+        badge: '/icons/icon-192.png',
+        vibrate: isCall ? [400, 200, 400, 200, 400] : [200, 100, 200],
+        timestamp,
+        tag,
+        renotify: true,
+        requireInteraction: isCall,
+        data: notificationData,
+      } as NotificationOptions);
+    })()
   );
 });
 
@@ -217,13 +263,17 @@ sw.addEventListener('notificationclick', (event) => {
     sw.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (clientList) => {
       for (const client of clientList) {
         if ('focus' in client) {
-          await client.focus();
-          client.postMessage({
-            type: 'CHATWAVE_NOTIFICATION_CLICK',
-            conversationId,
-            data,
-          });
-          return client;
+          try {
+            await client.focus();
+            client.postMessage({
+              type: 'CHATWAVE_NOTIFICATION_CLICK',
+              conversationId,
+              data,
+            });
+            return client;
+          } catch {
+            // Fall through to openWindow
+          }
         }
       }
       if (sw.clients.openWindow) {

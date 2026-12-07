@@ -170,17 +170,29 @@ export const reactionSchema = z.object({
   emoji: z.string().trim().min(1).max(16),
 });
 
-export const statusCreateSchema = z.object({
-  type: z.enum(['text', 'image', 'video']),
-  text_content: z.string().trim().max(700).nullable().optional(),
-  background_color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional().default('#059669'),
-  font_style: z.enum(['sans', 'serif', 'mono']).optional().default('sans'),
-  media_path: z.string().max(512).nullable().optional(),
-  mime_type: z.string().max(120).nullable().optional(),
-  privacy_mode: z.enum(['contacts', 'except', 'only']).optional().default('contacts'),
-  allowed_user_ids: z.array(z.string().uuid()).optional().default([]),
-  excluded_user_ids: z.array(z.string().uuid()).optional().default([]),
-});
+export const statusCreateSchema = z
+  .object({
+    type: z.enum(['text', 'image', 'video']),
+    text_content: z.string().trim().max(700).nullable().optional(),
+    background_color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional().default('#059669'),
+    font_style: z.enum(['sans', 'serif', 'mono']).optional().default('sans'),
+    media_path: z.string().max(512).nullable().optional(),
+    mime_type: z.string().max(120).nullable().optional(),
+    privacy_mode: z.enum(['contacts', 'except', 'only']).optional().default('contacts'),
+    allowed_user_ids: z.array(z.string().uuid()).optional().default([]),
+    excluded_user_ids: z.array(z.string().uuid()).optional().default([]),
+  })
+  .refine(
+    (data) => {
+      if (data.type === 'text') {
+        return Boolean(data.text_content && data.text_content.trim().length > 0);
+      }
+      return Boolean(data.media_path && data.media_path.trim().length > 0);
+    },
+    {
+      message: 'Text status requires text content, and photo/video status requires uploaded media.',
+    }
+  );
 
 export const webPushSubscriptionSchema = z.object({
   endpoint: z.string().url().max(2048),

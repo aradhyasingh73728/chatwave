@@ -37,6 +37,7 @@ import type {
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { apiRequest } from '../lib/api';
+import { toFriendlyErrorMessage } from '../lib/errorMessages';
 import {
   applyCustomAppIcon,
   CHATWAVE_APP_ICONS,
@@ -372,7 +373,7 @@ export function SettingsScreen({
       await refreshProfile();
     } catch (err) {
       if (!silent) {
-        setStatusMsg(err instanceof Error ? err.message : 'Unable to save setting.');
+        setStatusMsg(toFriendlyErrorMessage(err, 'Unable to save setting.'));
       }
     }
   };
@@ -393,32 +394,40 @@ export function SettingsScreen({
       await refreshProfile();
       setStatusMsg('Profile updated.');
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : 'Failed to update profile.');
+      setStatusMsg(toFriendlyErrorMessage(err, 'Failed to update profile.'));
     } finally {
       setSaving(false);
     }
   };
 
   const uploadAvatar = async (file: File) => {
-    const fd = new FormData();
-    fd.append('file', file);
-    fd.append('bucket', 'avatars');
-    const up = await apiRequest<{ url: string }>('/api/media/upload', { method: 'POST', body: fd });
-    await apiRequest('/api/profiles/me', {
-      method: 'PATCH',
-      body: JSON.stringify({ avatar_url: up.url }),
-    });
-    await refreshProfile();
-    setStatusMsg('Profile photo updated.');
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      fd.append('bucket', 'avatars');
+      const up = await apiRequest<{ url: string }>('/api/media/upload', { method: 'POST', body: fd });
+      await apiRequest('/api/profiles/me', {
+        method: 'PATCH',
+        body: JSON.stringify({ avatar_url: up.url }),
+      });
+      await refreshProfile();
+      setStatusMsg('Profile photo updated.');
+    } catch (err) {
+      setStatusMsg(toFriendlyErrorMessage(err, 'Could not update profile photo.'));
+    }
   };
 
   const removeAvatar = async () => {
-    await apiRequest('/api/profiles/me', {
-      method: 'PATCH',
-      body: JSON.stringify({ avatar_url: null }),
-    });
-    await refreshProfile();
-    setStatusMsg('Profile photo removed.');
+    try {
+      await apiRequest('/api/profiles/me', {
+        method: 'PATCH',
+        body: JSON.stringify({ avatar_url: null }),
+      });
+      await refreshProfile();
+      setStatusMsg('Profile photo removed.');
+    } catch (err) {
+      setStatusMsg(toFriendlyErrorMessage(err, 'Could not remove profile photo.'));
+    }
   };
 
   const handleApplyTheme = async (targetId: string) => {
@@ -472,7 +481,7 @@ export function SettingsScreen({
       const result = await subscribeBrowserWebPush();
       setStatusMsg(result.message);
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : 'Web Push setup failed.');
+      setStatusMsg(toFriendlyErrorMessage(err, 'Notification setup failed.'));
     }
   };
 
@@ -482,7 +491,7 @@ export function SettingsScreen({
       const result = await sendTestWebPushNotification();
       setStatusMsg(result.message);
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : 'Test notification failed.');
+      setStatusMsg(toFriendlyErrorMessage(err, 'Test notification failed.'));
     } finally {
       setTestingPush(false);
     }

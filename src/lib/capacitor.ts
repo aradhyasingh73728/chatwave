@@ -13,6 +13,33 @@ interface NativeContactsPlugin {
 
 const NativeContacts = registerPlugin<NativeContactsPlugin>('ContactsImport');
 
+interface NativePipPlugin {
+  setCallActive(options: { active: boolean; isVideo: boolean }): Promise<{ active: boolean }>;
+  enterPip(): Promise<{ entered: boolean }>;
+  isSupported(): Promise<{ supported: boolean }>;
+}
+
+const NativePip = registerPlugin<NativePipPlugin>('PipMode');
+
+export async function syncNativeCallPipState(active: boolean, isVideo: boolean): Promise<void> {
+  if (!isNativeAndroid()) return;
+  try {
+    await NativePip.setCallActive({ active, isVideo });
+  } catch {
+    // Ignore on unsupported ROMs
+  }
+}
+
+export async function enterNativeAndroidPip(): Promise<boolean> {
+  if (!isNativeAndroid()) return false;
+  try {
+    const res = await NativePip.enterPip();
+    return Boolean(res?.entered);
+  } catch {
+    return false;
+  }
+}
+
 export function isNativeAndroid(): boolean {
   return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
 }

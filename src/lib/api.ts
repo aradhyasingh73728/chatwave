@@ -81,21 +81,13 @@ export async function apiRequest<T>(
       });
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError' && !externalSignal?.aborted) {
-        throw new ApiError(0, 'Request timed out. Retrying automatically when connection stabilizes.');
+        throw new ApiError(0, 'Request timed out. Please check your connection and try again.');
       }
       const baseMsg = err instanceof Error ? err.message : 'Network request failed';
       if (err instanceof TypeError || /failed to fetch|networkerror|load failed/i.test(baseMsg)) {
-        let originHint = window.location.origin;
-        try {
-          originHint = targetUrl.startsWith('http')
-            ? new URL(targetUrl).origin
-            : window.location.origin;
-        } catch {
-          // keep fallback
-        }
         throw new ApiError(
           0,
-          `Cannot reach server (${originHint}). Check internet connection, wait 30s if backend is waking up, or verify the latest backend is deployed with Capacitor CORS support.`
+          'Unable to connect right now. Please check your internet connection and try again.'
         );
       }
       throw err;

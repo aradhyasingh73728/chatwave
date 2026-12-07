@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { computeMessageDeliveryState } from '../../shared/messaging';
 import type { ConversationSummary } from '../../shared/types';
+import { useToast } from '../context/ToastContext';
 import { apiRequest } from '../lib/api';
 import { Avatar } from './BrandLogo';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -49,6 +50,7 @@ export function ChatListPane({
   onConversationChanged?: () => void | Promise<void>;
   onClearLocalSelection?: (convId: string) => void;
 }) {
+  const { showError } = useToast();
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<'all' | 'unread' | 'groups' | 'archived'>('all');
   const [menuConvId, setMenuConvId] = useState<string | null>(null);
@@ -101,11 +103,15 @@ export function ChatListPane({
     patch: { pinned?: boolean; archived?: boolean; muted_until?: string | null }
   ) => {
     setMenuConvId(null);
-    await apiRequest(`/api/conversations/${conv.id}/meta`, {
-      method: 'PATCH',
-      body: JSON.stringify(patch),
-    });
-    await onConversationChanged?.();
+    try {
+      await apiRequest(`/api/conversations/${conv.id}/meta`, {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      });
+      await onConversationChanged?.();
+    } catch (err) {
+      showError(err, 'Could not update chat options.');
+    }
   };
 
   const executeConfirmedAction = async () => {
@@ -126,6 +132,8 @@ export function ChatListPane({
       }
       setConfirmAction(null);
       await onConversationChanged?.();
+    } catch (err) {
+      showError(err, 'Could not complete chat action.');
     } finally {
       setBusyAction(false);
     }

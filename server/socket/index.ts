@@ -359,6 +359,16 @@ export function attachSocketServer(
     // ------------------------------------------------------------------------
     // WebRTC Signaling Events (Audio / Video / Group Calling)
     // ------------------------------------------------------------------------
+    socket.on('presence:visibility', (visible: boolean) => {
+      (socket.data as { isVisible?: boolean }).isVisible = Boolean(visible);
+    });
+
+    socket.on('call:ringing-ack', (payload: { callId: string }) => {
+      if (payload?.callId) {
+        io.emit(`internal:ringing:${payload.callId}`);
+      }
+    });
+
     socket.on(
       'call:offer',
       async (payload: {
@@ -379,8 +389,15 @@ export function attachSocketServer(
           sdp: payload.sdp,
         });
 
-        const targetOnline = (activeUserSockets.get(payload.targetUserId)?.size || 0) > 0;
-        if (!targetOnline && supabase) {
+        const targetSockets = activeUserSockets.get(payload.targetUserId);
+        const hasAnyVisibleSocket = targetSockets
+          ? Array.from(targetSockets).some((sid) => {
+              const s = io.sockets.sockets.get(sid);
+              return s && (s.data as { isVisible?: boolean }).isVisible !== false;
+            })
+          : false;
+
+        if (!hasAnyVisibleSocket && supabase) {
           sendPushNotification({
             recipientUserIds: [payload.targetUserId],
             senderUserId: userId,

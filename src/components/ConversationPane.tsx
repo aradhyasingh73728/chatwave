@@ -34,6 +34,7 @@ import type {
   WallpaperConfig,
 } from '../../shared/types';
 import { useTheme } from '../context/ThemeContext';
+import { useToast } from '../context/ToastContext';
 import { ApiError, apiRequest } from '../lib/api';
 import { pickNativeCameraPhoto } from '../lib/capacitor';
 import {
@@ -45,6 +46,13 @@ import {
   prefetchConversationBundles,
   readBundleFromIdb,
 } from '../lib/e2ee';
+import { toFriendlyErrorMessage } from '../lib/errorMessages';
+import {
+  audioExtensionForMime,
+  compressImageFile,
+  pickSupportedAudioMimeType,
+  uploadFormDataWithProgress,
+} from '../lib/mediaUpload';
 import {
   ensureChatSocketConnected,
   getChatSocket,
@@ -56,7 +64,12 @@ import { Avatar } from './BrandLogo';
 import { ConfirmDialog } from './ConfirmDialog';
 import { ContactModal } from './ContactModal';
 import { ForwardModal, GroupInfoDrawer, MessageInfoModal } from './GroupModals';
-import { MessageComposer } from './MessageComposer';
+import {
+  MessageComposer,
+  type MediaUploadProgressState,
+  type StagedAttachmentItem,
+  type VoicePreviewItem,
+} from './MessageComposer';
 import { MessageRow } from './MessageRow';
 import { WallpaperStudio } from './WallpaperStudio';
 
@@ -100,10 +113,13 @@ export function ConversationPane({
   onViewPhoto?: (payload: { src: string | null | undefined; name: string; subtitle?: string }) => void;
 }) {
   const { defaultWallpaper, resolvedDark } = useTheme();
+  const { showError, showSuccess } = useToast();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [decryptedMap, setDecryptedMap] = useState<Record<string, string>>({});
   const [decryptedMediaUrls, setDecryptedMediaUrls] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
+  const [hasMoreOlder, setHasMoreOlder] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
   const [editingMsg, setEditingMsg] = useState<{ id: string; text: string } | null>(null);
   const [forwardMsg, setForwardMsg] = useState<ChatMessage | null>(null);
@@ -123,12 +139,23 @@ export function ConversationPane({
   const [showSafetyModal, setShowSafetyModal] = useState(false);
   const [recording, setRecording] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
+  const [recordLevelBars, setRecordLevelBars] = useState<number[]>([]);
+  const [voicePreview, setVoicePreview] = useState<VoicePreviewItem | null>(null);
+  const [stagedFile, setStagedFile] = useState<StagedAttachmentItem | null>(null);
+  const [uploadState, setUploadState] = useState<MediaUploadProgressState | null>(null);
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recordStreamRef = useRef<MediaStream | null>(null);
+  const recordAudioCtxRef = useRef<AudioContext | null>(null);
+  const recordMeterTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const recordCancelledRef = useRef(false);
+  const recordSecondsRef = useRef(0);
   const recordChunksRef = useRef<Blob[]>([]);
   const recordTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const uploadAbortRef = useRef<AbortController | null>(null);
+  const uploadLockRef = useRef(false);
   const messageListRef = useRef<HTMLDivElement | null>(null);
   const shouldScrollOnNextRenderRef = useRef<boolean>(true);
   const participantCacheRef = useRef<Record<string, { ids: string[]; expiresAt: number }>>({});
@@ -281,12 +308,14 @@ export function ConversationPane({
       setError(null);
       try {
         const q = (opts?.queryOverride !== undefined ? opts.queryOverride : searchQuery).trim();
-        const qParam = q ? `?q=${encodeURIComponent(q)}` : '';
-        const res = await apiRequest<{ messages: ChatMessage[] }>(
-          `/api/messages/${conversation.id}${qParam}`
+        const params = new URLSearchParams({ limit: '60' });
+        if (q) params.set('q', q);
+        const res = await apiRequest<{ messages: ChatMessage[]; hasMore?: boolean }>(
+          `/api/messages/${conversation.id}?${params.toString()}`
         );
         if (!silent) {
           shouldScrollOnNextRenderRef.current = true;
+          setHasMoreOlder(Boolean(res.hasMore));
         }
         setMessages((prev) =>
           mergeMessagesChronologically(
@@ -309,15 +338,65 @@ export function ConversationPane({
           await markVisibleMessagesRead(res.messages);
         }
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Unable to load messages.');
+        if (!silent) {
+          const friendly = toFriendlyErrorMessage(err, 'Unable to load messages.');
+          setError(friendly);
+          showError(friendly);
+        }
       } finally {
         if (!silent) {
           setLoading(false);
         }
       }
     },
-    [conversation.id, currentUser.id, markVisibleMessagesRead, searchQuery]
+    [conversation.id, currentUser.id, markVisibleMessagesRead, searchQuery, showError]
   );
+
+  const loadOlderMessages = useCallback(async () => {
+    if (loadingOlder || !hasMoreOlder || messagesRef.current.length === 0) return;
+    const oldest = messagesRef.current.find((m) => !m.local_status) || messagesRef.current[0];
+    if (!oldest?.created_at) return;
+
+    const container = messageListRef.current;
+    const prevScrollHeight = container?.scrollHeight || 0;
+    const prevScrollTop = container?.scrollTop || 0;
+
+    setLoadingOlder(true);
+    try {
+      const q = searchQuery.trim();
+      const params = new URLSearchParams({ limit: '60', before: oldest.created_at });
+      if (q) params.set('q', q);
+
+      const res = await apiRequest<{ messages: ChatMessage[]; hasMore?: boolean }>(
+        `/api/messages/${conversation.id}?${params.toString()}`
+      );
+      setHasMoreOlder(Boolean(res.hasMore));
+
+      if (res.messages.length > 0) {
+        const dec: Record<string, string> = {};
+        await Promise.all(
+          res.messages.map(async (m) => {
+            dec[m.id] =
+              (m.client_msg_id ? plainTextByClientIdRef.current[m.client_msg_id] : undefined) ??
+              (await decryptIncomingMessageText(m, currentUser.id));
+          })
+        );
+        setDecryptedMap((prev) => ({ ...prev, ...dec }));
+        shouldScrollOnNextRenderRef.current = false;
+        setMessages((prev) => mergeMessagesChronologically(prev, res.messages));
+        requestAnimationFrame(() => {
+          if (container) {
+            const delta = container.scrollHeight - prevScrollHeight;
+            container.scrollTop = prevScrollTop + delta;
+          }
+        });
+      }
+    } catch (err) {
+      showError(err, 'Could not load older messages.');
+    } finally {
+      setLoadingOlder(false);
+    }
+  }, [conversation.id, currentUser.id, hasMoreOlder, loadingOlder, searchQuery, showError]);
 
   const getParticipantUserIds = useCallback(
     async (convId: string): Promise<string[]> => {
@@ -354,12 +433,21 @@ export function ConversationPane({
 
   useEffect(() => {
     setMessages([]);
+    setHasMoreOlder(false);
     setReplyTo(null);
     setEditingMsg(null);
     setShowGroupDrawer(false);
     setShowContactDrawer(false);
     setShowHeaderMenu(false);
     setActiveMenuMsgId(null);
+    setStagedFile((prev) => {
+      if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+      return null;
+    });
+    setVoicePreview((prev) => {
+      if (prev?.url) URL.revokeObjectURL(prev.url);
+      return null;
+    });
     shouldScrollOnNextRenderRef.current = true;
     loadMessages({ silent: false, queryOverride: '' });
     ensureChatSocketConnected();
@@ -979,132 +1067,356 @@ export function ConversationPane({
   );
 
   const uploadEncryptedFile = useCallback(
-    async (file: File, forcedType?: ChatMessage['type'], durationMs?: number) => {
+    async (
+      file: File,
+      forcedType?: ChatMessage['type'],
+      durationMs?: number,
+      captionText?: string
+    ): Promise<boolean> => {
+      if (uploadLockRef.current) return false;
+      uploadLockRef.current = true;
       setUploadingMedia(true);
       setError(null);
+
+      const controller = new AbortController();
+      uploadAbortRef.current = controller;
+
       try {
-        const rawBytes = new Uint8Array(await file.arrayBuffer());
+        setUploadState({
+          active: true,
+          stage: 'preparing',
+          percent: 5,
+          fileName: file.name,
+        });
+
+        const preparedFile =
+          forcedType !== 'audio' && file.type.startsWith('image/')
+            ? await compressImageFile(file, { maxDimension: 1600, quality: 0.84 })
+            : file;
+
+        if (controller.signal.aborted) {
+          throw new DOMException('Cancelled', 'AbortError');
+        }
+
+        const rawBytes = new Uint8Array(await preparedFile.arrayBuffer());
         const encrypted = await encryptAttachmentBytes(rawBytes);
 
         const blob = new Blob([encrypted.encryptedBytes as Uint8Array<ArrayBuffer>], {
           type: 'application/octet-stream',
         });
         const fd = new FormData();
-        fd.append('file', blob, file.name);
+        fd.append('file', blob, preparedFile.name);
         fd.append('bucket', forcedType === 'audio' ? 'voice-notes' : 'chat-media');
         fd.append('is_encrypted', 'true');
-        fd.append('original_mime', file.type || 'application/octet-stream');
+        fd.append('original_mime', preparedFile.type || 'application/octet-stream');
         fd.append('encrypted_file_key', encrypted.fileKeyB64);
         fd.append('file_iv', encrypted.ivB64);
         fd.append('sha256_hash', encrypted.sha256Hex);
         if (durationMs) fd.append('duration_ms', String(durationMs));
 
-        const up = await apiRequest<{ attachment: { id: string } }>('/api/media/upload', {
-          method: 'POST',
-          body: fd,
+        setUploadState({
+          active: true,
+          stage: 'uploading',
+          percent: 10,
+          fileName: preparedFile.name,
         });
+
+        const up = await uploadFormDataWithProgress<{ attachment: { id: string } }>(
+          '/api/media/upload',
+          fd,
+          {
+            signal: controller.signal,
+            onProgress: (pct) => {
+              setUploadState({
+                active: true,
+                stage: 'uploading',
+                percent: pct,
+                fileName: preparedFile.name,
+              });
+            },
+          }
+        );
 
         const msgType: ChatMessage['type'] =
           forcedType ||
-          (file.type.startsWith('image/')
+          (preparedFile.type.startsWith('image/')
             ? 'image'
-            : file.type.startsWith('video/')
+            : preparedFile.type.startsWith('video/')
               ? 'video'
-              : file.type.startsWith('audio/')
+              : preparedFile.type.startsWith('audio/')
                 ? 'audio'
                 : 'document');
 
+        setUploadState({
+          active: true,
+          stage: 'sending',
+          percent: 100,
+          fileName: preparedFile.name,
+        });
+
         await sendPayload({
           type: msgType,
-          text: file.name,
+          text: captionText?.trim() || preparedFile.name,
           attachmentIds: [up.attachment.id],
         });
+        return true;
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Upload failed.');
+        if (!(err instanceof DOMException && err.name === 'AbortError')) {
+          showError(err, 'Could not upload attachment. Tap Send to retry.');
+        }
+        return false;
       } finally {
+        uploadAbortRef.current = null;
+        uploadLockRef.current = false;
         setUploadingMedia(false);
+        setUploadState(null);
       }
     },
-    [sendPayload]
+    [sendPayload, showError]
   );
 
-  const resolveAttachmentUrl = useCallback(async (att: Attachment) => {
-    if (decryptedMediaUrlsRef.current[att.id]) return;
-
-    const res = await apiRequest<{ signed_url: string }>(`/api/media/signed-url/${att.id}`);
-    const response = await fetch(res.signed_url);
-    const bytes = new Uint8Array(await response.arrayBuffer());
-
-    let finalBlob: Blob;
-    if (att.encrypted_file_key && att.file_iv) {
-      const plain = await decryptAttachmentBytes(
-        bytes,
-        att.encrypted_file_key,
-        att.file_iv,
-        att.sha256_hash
-      );
-      finalBlob = new Blob([plain as Uint8Array<ArrayBuffer>], { type: att.mime_type });
-    } else {
-      finalBlob = new Blob([bytes as Uint8Array<ArrayBuffer>], { type: att.mime_type });
-    }
-
-    const url = URL.createObjectURL(finalBlob);
-    setDecryptedMediaUrls((prev) => ({ ...prev, [att.id]: url }));
+  const stageFileForSend = useCallback((file: File) => {
+    const kind: StagedAttachmentItem['kind'] = file.type.startsWith('image/')
+      ? 'image'
+      : file.type.startsWith('video/')
+        ? 'video'
+        : file.type.startsWith('audio/')
+          ? 'audio'
+          : 'document';
+    const previewUrl = kind === 'image' || kind === 'video' ? URL.createObjectURL(file) : null;
+    setStagedFile((prev) => {
+      if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+      return { file, previewUrl, kind };
+    });
   }, []);
 
+  const clearStagedFile = useCallback(() => {
+    setStagedFile((prev) => {
+      if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+      return null;
+    });
+  }, []);
+
+  const sendStagedFile = useCallback(
+    async (caption: string): Promise<boolean> => {
+      if (!stagedFile) return false;
+      const ok = await uploadEncryptedFile(stagedFile.file, stagedFile.kind, undefined, caption);
+      if (ok) {
+        clearStagedFile();
+      }
+      return ok;
+    },
+    [clearStagedFile, stagedFile, uploadEncryptedFile]
+  );
+
+  const cancelCurrentUpload = useCallback(() => {
+    uploadAbortRef.current?.abort();
+  }, []);
+
+  const resolveAttachmentUrl = useCallback(
+    async (att: Attachment) => {
+      if (decryptedMediaUrlsRef.current[att.id]) return;
+      try {
+        const res = await apiRequest<{ signed_url: string }>(`/api/media/signed-url/${att.id}`);
+        const response = await fetch(res.signed_url);
+        if (!response.ok) {
+          throw new Error('Could not download attachment.');
+        }
+        const bytes = new Uint8Array(await response.arrayBuffer());
+
+        let finalBlob: Blob;
+        if (att.encrypted_file_key && att.file_iv) {
+          const plain = await decryptAttachmentBytes(
+            bytes,
+            att.encrypted_file_key,
+            att.file_iv,
+            att.sha256_hash
+          );
+          finalBlob = new Blob([plain as Uint8Array<ArrayBuffer>], { type: att.mime_type });
+        } else {
+          finalBlob = new Blob([bytes as Uint8Array<ArrayBuffer>], { type: att.mime_type });
+        }
+
+        const url = URL.createObjectURL(finalBlob);
+        setDecryptedMediaUrls((prev) => ({ ...prev, [att.id]: url }));
+      } catch (err) {
+        showError(err, 'Unable to load attachment.');
+      }
+    },
+    [showError]
+  );
+
+  const cleanupRecordingHandles = useCallback(() => {
+    if (recordTimerRef.current) {
+      clearInterval(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+    if (recordMeterTimerRef.current) {
+      clearInterval(recordMeterTimerRef.current);
+      recordMeterTimerRef.current = null;
+    }
+    if (recordStreamRef.current) {
+      recordStreamRef.current.getTracks().forEach((t) => t.stop());
+      recordStreamRef.current = null;
+    }
+    if (recordAudioCtxRef.current) {
+      void recordAudioCtxRef.current.close().catch(() => undefined);
+      recordAudioCtxRef.current = null;
+    }
+    setRecordLevelBars([]);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      cleanupRecordingHandles();
+    };
+  }, [cleanupRecordingHandles]);
+
   const startVoiceRecording = useCallback(async () => {
+    if (recording || uploadingMedia) return;
     try {
+      if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+        showError('Microphone recording is unavailable in this browser.');
+        return;
+      }
+
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mr = new MediaRecorder(stream);
+      recordStreamRef.current = stream;
+      recordCancelledRef.current = false;
+      recordSecondsRef.current = 0;
+      setRecordSeconds(0);
+      setRecordLevelBars(Array(16).fill(0.2));
+
+      const mimeType = pickSupportedAudioMimeType();
+      const mr = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
       recordChunksRef.current = [];
+
       mr.ondataavailable = (ev) => {
         if (ev.data.size > 0) recordChunksRef.current.push(ev.data);
       };
-      mr.onstop = async () => {
-        stream.getTracks().forEach((t) => t.stop());
-        const blob = new Blob(recordChunksRef.current, { type: 'audio/webm' });
-        if (blob.size > 0) {
-          const file = new File([blob], `voice-${Date.now()}.webm`, { type: 'audio/webm' });
-          await uploadEncryptedFile(file, 'audio', recordSeconds * 1000);
+
+      mr.onstop = () => {
+        const finalMime = mr.mimeType || mimeType || 'audio/webm';
+        const durationSec = Math.max(1, recordSecondsRef.current);
+        const wasCancelled = recordCancelledRef.current;
+        cleanupRecordingHandles();
+
+        if (!wasCancelled && recordChunksRef.current.length > 0) {
+          const blob = new Blob(recordChunksRef.current, { type: finalMime });
+          if (blob.size > 0) {
+            const ext = audioExtensionForMime(finalMime);
+            const file = new File([blob], `voice-${Date.now()}.${ext}`, { type: finalMime });
+            const url = URL.createObjectURL(blob);
+            setVoicePreview((prev) => {
+              if (prev?.url) URL.revokeObjectURL(prev.url);
+              return { file, url, durationSec };
+            });
+          }
         }
         setRecordSeconds(0);
       };
-      mr.start();
+
+      // Live Web Audio amplitude visualization
+      try {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (AudioCtx) {
+          const audioCtx = new AudioCtx();
+          recordAudioCtxRef.current = audioCtx;
+          const source = audioCtx.createMediaStreamSource(stream);
+          const analyser = audioCtx.createAnalyser();
+          analyser.fftSize = 64;
+          source.connect(analyser);
+          const bins = new Uint8Array(analyser.frequencyBinCount);
+          recordMeterTimerRef.current = setInterval(() => {
+            analyser.getByteFrequencyData(bins);
+            let sum = 0;
+            for (let i = 0; i < bins.length; i += 1) sum += bins[i];
+            const level = Math.min(1, Math.max(0.18, sum / Math.max(1, bins.length) / 140));
+            setRecordLevelBars((prev) => [...prev.slice(-15), level]);
+          }, 95);
+        }
+      } catch {
+        // Fallback visual bars if Web Audio API is restricted
+      }
+
+      mr.start(250);
       mediaRecorderRef.current = mr;
       setRecording(true);
-      recordTimerRef.current = setInterval(() => setRecordSeconds((s) => s + 1), 1000);
-    } catch {
-      setError('Microphone permission is required for voice notes.');
+      recordTimerRef.current = setInterval(() => {
+        recordSecondsRef.current += 1;
+        setRecordSeconds(recordSecondsRef.current);
+      }, 1000);
+    } catch (err) {
+      cleanupRecordingHandles();
+      showError(err, 'Microphone permission is required to record voice notes.');
     }
-  }, [recordSeconds, uploadEncryptedFile]);
+  }, [cleanupRecordingHandles, recording, showError, uploadingMedia]);
 
   const stopVoiceRecording = useCallback(() => {
+    recordCancelledRef.current = false;
     if (recordTimerRef.current) clearInterval(recordTimerRef.current);
     mediaRecorderRef.current?.stop();
     setRecording(false);
   }, []);
 
+  const cancelVoiceRecording = useCallback(() => {
+    recordCancelledRef.current = true;
+    if (recordTimerRef.current) clearInterval(recordTimerRef.current);
+    mediaRecorderRef.current?.stop();
+    setRecording(false);
+    setRecordSeconds(0);
+  }, []);
+
+  const discardVoicePreview = useCallback(() => {
+    setVoicePreview((prev) => {
+      if (prev?.url) URL.revokeObjectURL(prev.url);
+      return null;
+    });
+  }, []);
+
+  const sendVoicePreview = useCallback(async () => {
+    if (!voicePreview) return;
+    const ok = await uploadEncryptedFile(
+      voicePreview.file,
+      'audio',
+      voicePreview.durationSec * 1000,
+      'Voice note'
+    );
+    if (ok) {
+      discardVoicePreview();
+    }
+  }, [discardVoicePreview, uploadEncryptedFile, voicePreview]);
+
   const handlePickAttachment = useCallback(async (): Promise<boolean> => {
     const nativeFile = await pickNativeCameraPhoto();
     if (nativeFile) {
-      await uploadEncryptedFile(nativeFile, 'image');
+      stageFileForSend(nativeFile);
       return true;
     }
     return false;
-  }, [uploadEncryptedFile]);
+  }, [stageFileForSend]);
 
   const handleToggleMenu = useCallback((msgId: string) => {
     setActiveMenuMsgId((prev) => (prev === msgId ? null : msgId));
   }, []);
 
-  const handleReact = useCallback(async (msgId: string, emoji: string) => {
-    await apiRequest(`/api/messages/${msgId}/reaction`, {
-      method: 'POST',
-      body: JSON.stringify({ emoji }),
-    });
-    setActiveMenuMsgId(null);
-    loadMessagesRef.current({ silent: true });
-  }, []);
+  const handleReact = useCallback(
+    async (msgId: string, emoji: string) => {
+      try {
+        await apiRequest(`/api/messages/${msgId}/reaction`, {
+          method: 'POST',
+          body: JSON.stringify({ emoji }),
+        });
+        setActiveMenuMsgId(null);
+        loadMessagesRef.current({ silent: true });
+      } catch (err) {
+        showError(err, 'Could not add reaction.');
+      }
+    },
+    [showError]
+  );
 
   const handleReply = useCallback((msg: ChatMessage) => {
     setReplyTo(msg);
@@ -1116,22 +1428,39 @@ export function ConversationPane({
     setActiveMenuMsgId(null);
   }, []);
 
-  const handleCopy = useCallback((text: string) => {
-    navigator.clipboard.writeText(text);
-    setActiveMenuMsgId(null);
-  }, []);
+  const handleCopy = useCallback(
+    (text: string) => {
+      void navigator.clipboard.writeText(text).then(() => showSuccess('Copied to clipboard'));
+      setActiveMenuMsgId(null);
+    },
+    [showSuccess]
+  );
 
-  const handleStar = useCallback(async (msgId: string) => {
-    await apiRequest(`/api/messages/${msgId}/star`, { method: 'POST' });
-    setActiveMenuMsgId(null);
-    loadMessagesRef.current({ silent: true });
-  }, []);
+  const handleStar = useCallback(
+    async (msgId: string) => {
+      try {
+        await apiRequest(`/api/messages/${msgId}/star`, { method: 'POST' });
+        setActiveMenuMsgId(null);
+        loadMessagesRef.current({ silent: true });
+      } catch (err) {
+        showError(err, 'Could not update starred message.');
+      }
+    },
+    [showError]
+  );
 
-  const handlePin = useCallback(async (msgId: string) => {
-    await apiRequest(`/api/messages/${msgId}/pin`, { method: 'POST' });
-    setActiveMenuMsgId(null);
-    loadMessagesRef.current({ silent: true });
-  }, []);
+  const handlePin = useCallback(
+    async (msgId: string) => {
+      try {
+        await apiRequest(`/api/messages/${msgId}/pin`, { method: 'POST' });
+        setActiveMenuMsgId(null);
+        loadMessagesRef.current({ silent: true });
+      } catch (err) {
+        showError(err, 'Could not update pinned message.');
+      }
+    },
+    [showError]
+  );
 
   const handleReadInfo = useCallback((msg: ChatMessage) => {
     setInfoMsg(msg);
@@ -1143,17 +1472,31 @@ export function ConversationPane({
     setActiveMenuMsgId(null);
   }, []);
 
-  const handleDeleteForMe = useCallback(async (msgId: string) => {
-    await apiRequest(`/api/messages/${msgId}?scope=me`, { method: 'DELETE' });
-    setActiveMenuMsgId(null);
-    setMessages((prev) => prev.filter((m) => m.id !== msgId));
-  }, []);
+  const handleDeleteForMe = useCallback(
+    async (msgId: string) => {
+      try {
+        await apiRequest(`/api/messages/${msgId}?scope=me`, { method: 'DELETE' });
+        setActiveMenuMsgId(null);
+        setMessages((prev) => prev.filter((m) => m.id !== msgId));
+      } catch (err) {
+        showError(err, 'Could not delete message.');
+      }
+    },
+    [showError]
+  );
 
-  const handleDeleteForEveryone = useCallback(async (msgId: string) => {
-    await apiRequest(`/api/messages/${msgId}?scope=everyone`, { method: 'DELETE' });
-    setActiveMenuMsgId(null);
-    loadMessagesRef.current({ silent: true });
-  }, []);
+  const handleDeleteForEveryone = useCallback(
+    async (msgId: string) => {
+      try {
+        await apiRequest(`/api/messages/${msgId}?scope=everyone`, { method: 'DELETE' });
+        setActiveMenuMsgId(null);
+        loadMessagesRef.current({ silent: true });
+      } catch (err) {
+        showError(err, 'Could not delete message for everyone.');
+      }
+    },
+    [showError]
+  );
 
   const handleCancelContext = useCallback(() => {
     setReplyTo(null);
@@ -1171,11 +1514,15 @@ export function ConversationPane({
     muted_until?: string | null;
   }) => {
     setShowHeaderMenu(false);
-    await apiRequest(`/api/conversations/${conversation.id}/meta`, {
-      method: 'PATCH',
-      body: JSON.stringify(patch),
-    });
-    onConversationUpdated();
+    try {
+      await apiRequest(`/api/conversations/${conversation.id}/meta`, {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      });
+      onConversationUpdated();
+    } catch (err) {
+      showError(err, 'Could not update chat settings.');
+    }
   };
 
   const handleApplyConversationWallpaper = async (cfg: WallpaperConfig) => {
@@ -1187,6 +1534,8 @@ export function ConversationPane({
       });
       onConversationUpdated();
       setShowWallpaperModal(false);
+    } catch (err) {
+      showError(err, 'Could not apply wallpaper.');
     } finally {
       setSavingWallpaper(false);
     }
@@ -1201,6 +1550,8 @@ export function ConversationPane({
       });
       onConversationUpdated();
       setShowWallpaperModal(false);
+    } catch (err) {
+      showError(err, 'Could not reset wallpaper.');
     } finally {
       setSavingWallpaper(false);
     }
@@ -1220,6 +1571,8 @@ export function ConversationPane({
         onConversationUpdated();
       }
       setConfirmChatAction(null);
+    } catch (err) {
+      showError(err, 'Could not complete chat action.');
     } finally {
       setBusyChatAction(false);
     }
@@ -1500,6 +1853,19 @@ export function ConversationPane({
           ref={messageListRef}
           className="relative z-10 flex-1 overflow-y-auto px-3 sm:px-4 py-4 space-y-2.5"
         >
+          {hasMoreOlder && !loading && (
+            <div className="flex justify-center pb-2">
+              <button
+                type="button"
+                disabled={loadingOlder}
+                onClick={() => void loadOlderMessages()}
+                className="px-4 py-1.5 rounded-full bg-[var(--cw-surface)]/95 border border-[var(--cw-border)] text-xs font-medium text-[var(--cw-text)] hover:bg-[var(--cw-surface-hover)] shadow-xs disabled:opacity-50"
+              >
+                {loadingOlder ? 'Loading older messages...' : 'Load older messages'}
+              </button>
+            </div>
+          )}
+
           {loading ? (
             <div className="py-12 text-center text-sm text-[var(--cw-text-muted)]">
               Loading messages...
@@ -1546,6 +1912,7 @@ export function ConversationPane({
                   onDeleteForEveryone={handleDeleteForEveryone}
                   onRetry={retryFailedMessage}
                   onResolveAttachment={resolveAttachmentUrl}
+                  onPreviewImage={(src, fileName) => onViewPhoto?.({ src, name: fileName })}
                 />
               );
             })
@@ -1559,15 +1926,25 @@ export function ConversationPane({
             replyPreviewText={replyPreviewText}
             editingMsg={editingMsg}
             uploadingMedia={uploadingMedia}
+            uploadState={uploadState}
+            stagedFile={stagedFile}
+            voicePreview={voicePreview}
             recording={recording}
             recordSeconds={recordSeconds}
+            recordLevelBars={recordLevelBars}
             onSendText={handleSendText}
             onSaveEdit={handleSaveEdit}
             onCancelContext={handleCancelContext}
             onPickAttachment={handlePickAttachment}
-            onUploadFile={uploadEncryptedFile}
+            onUploadFile={stageFileForSend}
+            onClearStagedFile={clearStagedFile}
+            onSendStagedFile={sendStagedFile}
+            onCancelUpload={cancelCurrentUpload}
             onStartRecording={startVoiceRecording}
             onStopRecording={stopVoiceRecording}
+            onCancelRecording={cancelVoiceRecording}
+            onDiscardVoicePreview={discardVoicePreview}
+            onSendVoicePreview={sendVoicePreview}
           />
         </div>
       </div>
@@ -1685,11 +2062,16 @@ export function ConversationPane({
               <button
                 type="button"
                 onClick={async () => {
-                  await apiRequest('/api/contacts/block', {
-                    method: 'POST',
-                    body: JSON.stringify({ blocked_id: conversation.peer!.id }),
-                  });
-                  onConversationUpdated();
+                  try {
+                    await apiRequest('/api/contacts/block', {
+                      method: 'POST',
+                      body: JSON.stringify({ blocked_id: conversation.peer!.id }),
+                    });
+                    showSuccess(`${title} blocked.`);
+                    onConversationUpdated();
+                  } catch (err) {
+                    showError(err, 'Could not block user.');
+                  }
                 }}
                 className="w-full min-h-[40px] px-3.5 rounded-xl hover:bg-red-500/10 text-xs font-medium text-red-500 flex items-center gap-2.5"
               >
